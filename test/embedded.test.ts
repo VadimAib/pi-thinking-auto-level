@@ -1,9 +1,22 @@
-import { describe, expect, it } from "vitest";
-import { fileURLToPath } from "node:url";
-import { EmbeddedBackend, type ChatSessionFactory, type LlamaLike } from "../src/embedded.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EmbeddedBackend, modelPath, type ChatSessionFactory, type LlamaLike } from "../src/embedded.ts";
 
-const modelsDir = fileURLToPath(new URL("./fixtures", import.meta.url));
 const spec = { repo: "unsloth/gemma-3-1b-it-GGUF", file: "gemma-3-1b-it-Q4_K_M.gguf", family: "gemma3" as const };
+
+/** A models directory that already holds the model file, so no download happens. */
+let modelsDir: string;
+
+beforeEach(async () => {
+	modelsDir = await mkdtemp(join(tmpdir(), "pi-thinking-auto-level-"));
+	await writeFile(modelPath(modelsDir, spec), "not a real model");
+});
+
+afterEach(async () => {
+	await rm(modelsDir, { recursive: true, force: true });
+});
 
 function stubLlama() {
 	const calls = { loadModel: 0, createContext: 0, sessions: 0, prompts: [] as string[], disposed: 0 };

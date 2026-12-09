@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { classify, HttpBackend, parseAnswer, preparePrompt, withTimeout, type Backend } from "../src/classifier.ts";
 import { downloadUrl, ensureModel, formatChat, modelPath } from "../src/embedded.ts";
 import { DEFAULT_CONFIG, normalizeConfig } from "../src/config.ts";
@@ -142,9 +144,44 @@ describe("model files", () => {
 		expect(modelPath("/models", spec)).toMatch(/gemma-3-1b-it-Q4_K_M\.gguf$/);
 	});
 
-	it("skips the download when the file exists", async () => {
-		const path = await ensureModel({ modelsDir: fileURLToPath(new URL("./fixtures", import.meta.url)), spec });
-		expect(path).toMatch(/gemma-3-1b-it-Q4_K_M\.gguf$/);
+	describe("ensureModel", () => {
+		let modelsDir: string;
+
+		beforeEach(async () => {
+			modelsDir = await mkdtemp(join(tmpdir(), "pi-thinking-auto-level-"));
+		});
+
+		afterEach(async () => {
+			await rm(modelsDir, { recursive: true, force: true });
+		});
+
+		it("skips the download when the file exists", async () => {
+			const existing = modelPath(modelsDir, spec);
+			await writeFile(existing, "not a real model");
+			await expect(ensureModel({ modelsDir, spec })).resolves.toBe(existing);
+		});
+
+		it("downloads a missing file", async () => {
+			const original = globalThis.fetch;
+			globalThis.fetch = (async () => new Response("gguf bytes", { status: 200 })) as typeof fetch;
+			try {
+				const path = await ensureModel({ modelsDir, spec });
+				expect(path).toBe(modelPath(modelsDir, spec));
+				await expect(readFile(path, "utf8")).resolves.toBe("gguf bytes");
+			} finally {
+				globalThis.fetch = original;
+			}
+		});
+
+		it("fails on an HTTP error", async () => {
+			const original = globalThis.fetch;
+			globalThis.fetch = (async () => new Response("nope", { status: 404 })) as typeof fetch;
+			try {
+				await expect(ensureModel({ modelsDir, spec })).rejects.toThrow(/HTTP 404/);
+			} finally {
+				globalThis.fetch = original;
+			}
+		});
 	});
 });
 

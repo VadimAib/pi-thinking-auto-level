@@ -60,6 +60,11 @@ To try it without installing:
 pi -e npm:pi-thinking-auto-level --model auto/effort
 ```
 
+On npm 12 and later, `npm` prints an `install-scripts` warning while installing this package. It
+refers to the install scripts of `node-llama-cpp`, which downloads its prebuilt binaries. Pi installs
+package dependencies itself, and the classifier works with the default settings; approving the
+scripts with `npm install-scripts approve node-llama-cpp` only silences the warning.
+
 ## Benchmark
 
 20 prompts, Russian and English, reference answers from `deepseek-v4.1-flash`. Measured on a
