@@ -28,7 +28,7 @@ The model never changes, only the thinking level, so the prompt cache survives.
 
 ## How it compares
 
-| Solution | Approach | Per request | Russian | Local |
+| Solution | Approach | Per request | Multilingual | Local |
 |---|---|---|---|---|
 | `@narumitw/pi-auto-thinking` | regex, once per turn | ❌ | ❌ | ❌ |
 | `pi-auto-thinking` (aesisify) | LLM over an API | ❌ | ✅ | ❌ |
@@ -67,7 +67,7 @@ scripts with `npm install-scripts approve node-llama-cpp` only silences the warn
 
 ## Benchmark
 
-20 prompts, Russian and English, reference answers from `deepseek-v4.1-flash`. Measured on a
+A 20-prompt set spanning two languages, reference answers from `deepseek-v4.1-flash`. Measured on a
 GTX 1050 Ti 4 GB through node-llama-cpp (Vulkan, 27 layers on the GPU).
 
 | Model | Size | Exact | Within ±1 | Median | p90 |
