@@ -6,7 +6,7 @@ The decision comes from a small local model, so there are no API keys, no rate l
 network round trips.
 
 ```bash
-pi install npm:pi-thinking-auto-level
+pi install git:github.com/VadimAib/pi-thinking-auto-level
 pi --model auto/effort
 ```
 
@@ -40,7 +40,7 @@ The model never changes, only the thinking level, so the prompt cache survives.
 ## Install
 
 ```bash
-pi install npm:pi-thinking-auto-level
+pi install git:github.com/VadimAib/pi-thinking-auto-level
 ```
 
 Then select the virtual model:
