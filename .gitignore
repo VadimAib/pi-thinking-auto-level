@@ -3,5 +3,8 @@ dist/
 *.log
 .DS_Store
 
-# Local agent documentation — never committed or published
-.agent-docs.md
+# BEGIN pi-dev-workspace
+.dev/
+AGENTS.md
+.pi/skills/
+# END pi-dev-workspace
