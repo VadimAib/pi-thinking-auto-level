@@ -163,19 +163,38 @@ template: `gemma3`, `qwen3`, `phi4`, or `chatml`.
 
 ### Use an HTTP endpoint
 
-Ollama, LM Studio, llama.cpp server, or any OpenAI-compatible API:
+Ollama, LM Studio, llama.cpp server, or any OpenAI-compatible API. The local GGUF model is not
+downloaded in this mode.
 
 ```json
 {
   "classifier": {
     "mode": "http",
-    "model": "gemma3-1b",
     "baseUrl": "http://127.0.0.1:11434/v1",
     "httpModel": "gemma3:1b",
-    "apiKey": "$CLASSIFIER_API_KEY"
+    "apiKey": "$CLASSIFIER_API_KEY",
+    "timeoutMs": 2500,
+    "params": { "temperature": 0 }
   }
 }
 ```
+
+| Key | Meaning |
+|---|---|
+| `mode` | `embedded` (local GGUF) or `http` |
+| `baseUrl` | OpenAI-compatible base URL; `/chat/completions` is appended. Default `http://127.0.0.1:11434/v1` |
+| `httpModel` | Model name the endpoint knows. Defaults to `classifier.model` |
+| `apiKey` | Bearer token. Supports `$VAR` / `${VAR}` expansion from the environment |
+| `params` | Extra request-body fields, merged last (e.g. `temperature`, `top_p`) |
+| `timeoutMs` | Give up and fall back to the selected level after this long |
+
+`baseUrl` and `apiKey` both expand `$VAR` / `${VAR}` from the environment, so secrets can stay out
+of the config file. An unset variable is reported by `/auto-thinking status` instead of being sent
+literally.
+
+The endpoint must answer with one word: `minimal`, `low`, `medium`, or `high`. Anything else counts
+as a failed classification and falls back to the selected level. Requests use `stream: false`,
+`max_tokens: 8`, and `temperature: 0`.
 
 ## Commands
 

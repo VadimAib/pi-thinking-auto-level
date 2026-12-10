@@ -112,8 +112,32 @@ function parseModels(value: unknown): Record<string, ModelSpec> {
 	return models;
 }
 
+const ENV_REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
+
+/**
+ * Expand `$VAR` and `${VAR}` references from the environment. Unknown variables are left
+ * untouched so the caller can report them instead of silently sending a literal `$VAR`.
+ */
+export function expandEnv(value: string, env: NodeJS.ProcessEnv = process.env): string {
+	return value.replace(ENV_REF, (match, braced: string | undefined, bare: string | undefined) => {
+		const name = braced ?? bare ?? "";
+		const resolved = env[name];
+		return resolved === undefined ? match : resolved;
+	});
+}
+
+/** Names of `$VAR` references the environment does not define. */
+export function missingEnvRefs(value: string, env: NodeJS.ProcessEnv = process.env): string[] {
+	const missing: string[] = [];
+	for (const match of value.matchAll(ENV_REF)) {
+		const name = match[1] ?? match[2];
+		if (name && env[name] === undefined) missing.push(name);
+	}
+	return missing;
+}
+
 /** Merge a parsed JSON object over the defaults. Unknown fields are ignored, bad values replaced. */
-export function normalizeConfig(raw: unknown): Config {
+export function normalizeConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): Config {
 	const root = asRecord(raw);
 	const classifierRaw = asRecord(root.classifier);
 	const models = parseModels(classifierRaw.models);
@@ -128,9 +152,9 @@ export function normalizeConfig(raw: unknown): Config {
 			model,
 			models,
 			timeoutMs: asNumber(classifierRaw.timeoutMs, DEFAULT_CONFIG.classifier.timeoutMs),
-			...(typeof classifierRaw.baseUrl === "string" ? { baseUrl: classifierRaw.baseUrl } : {}),
+			...(typeof classifierRaw.baseUrl === "string" ? { baseUrl: expandEnv(classifierRaw.baseUrl, env) } : {}),
 			...(typeof classifierRaw.httpModel === "string" ? { httpModel: classifierRaw.httpModel } : {}),
-			...(typeof classifierRaw.apiKey === "string" ? { apiKey: classifierRaw.apiKey } : {}),
+			...(typeof classifierRaw.apiKey === "string" ? { apiKey: expandEnv(classifierRaw.apiKey, env) } : {}),
 			...(classifierRaw.params && typeof classifierRaw.params === "object"
 				? { params: classifierRaw.params as Record<string, unknown> }
 				: {}),
@@ -164,13 +188,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LoadConfigResu
 		text = readFileSync(path, "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return { config: normalizeConfig({}), path, exists: false };
-		return { config: normalizeConfig({}), path, exists: true, error: `cannot read ${path}: ${String(error)}` };
+		if (code === "ENOENT") return { config: normalizeConfig({}, env), path, exists: false };
+		return { config: normalizeConfig({}, env), path, exists: true, error: `cannot read ${path}: ${String(error)}` };
 	}
 	try {
-		return { config: normalizeConfig(JSON.parse(text)), path, exists: true };
+		const config = normalizeConfig(JSON.parse(text), env);
+		const missing = [
+			...new Set([
+				...missingEnvRefs(config.classifier.apiKey ?? "", env),
+				...missingEnvRefs(config.classifier.baseUrl ?? "", env),
+			]),
+		];
+		if (missing.length > 0) {
+			return {
+				config,
+				path,
+				exists: true,
+				error: `unset environment variable(s): ${missing.join(", ")}`,
+			};
+		}
+		return { config, path, exists: true };
 	} catch (error) {
-		return { config: normalizeConfig({}), path, exists: true, error: `invalid JSON in ${path}: ${String(error)}` };
+		return { config: normalizeConfig({}, env), path, exists: true, error: `invalid JSON in ${path}: ${String(error)}` };
 	}
 }
 
