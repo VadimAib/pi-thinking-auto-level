@@ -116,7 +116,8 @@ Missing or invalid files fall back to the defaults below.
   "maxLevel": "high",
   "directLevel": "low",
   "downshiftContinuations": true,
-  "showStatus": true
+  "showStatus": true,
+  "followModelSwitch": true
 }
 ```
 
@@ -131,13 +132,19 @@ Missing or invalid files fall back to the defaults below.
 | `downshiftContinuations` | step down after read-only tool results |
 | `showStatus` | show the last decision in the footer |
 | `autoActivate` | write `defaultProvider`/`defaultModel` when no default is set (default `true`) |
+| `followModelSwitch` | treat a physical model picked in `/model` as the routing target and return to the virtual model (default `true`) |
 
 ### Troubleshooting
 
 **The thinking level never changes.** The extension only routes requests addressed to the virtual
 model `auto/effort`. Check the footer: it should read `think <level> → <model>`. If it does not,
-the session is on a physical model — pick **Auto (thinking level)** in `/model`, or restart pi so
-the written default applies.
+the session is on a physical model and `followModelSwitch` is off — pick **Auto (thinking level)**
+in `/model`, or restart pi so the written default applies.
+
+**Picking a model in `/model` bounces back to Auto.** That is `followModelSwitch` working: the
+chosen model becomes the routing target and the session returns to the virtual model, so
+per-request levels keep running. The footer shows the target. Set `"followModelSwitch": false`
+to keep the model picker authoritative — the extension then goes quiet until you pick Auto again.
 
 **`defaultModel` was not written.** The extension only writes it when `defaultModel` is absent and
 `settings.json` parses. If you already have a `defaultModel`, it is left alone by design.

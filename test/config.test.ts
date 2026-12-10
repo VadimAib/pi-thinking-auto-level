@@ -51,3 +51,17 @@ describe("normalizeConfig env expansion", () => {
 		expect(config.classifier.apiKey).toBe("sk-literal");
 	});
 });
+
+describe("followModelSwitch", () => {
+	it("defaults to on", () => {
+		expect(normalizeConfig({}, {}).followModelSwitch).toBe(true);
+	});
+
+	it("can be turned off", () => {
+		expect(normalizeConfig({ followModelSwitch: false }, {}).followModelSwitch).toBe(false);
+	});
+
+	it("ignores a non-boolean value", () => {
+		expect(normalizeConfig({ followModelSwitch: "no" }, {}).followModelSwitch).toBe(true);
+	});
+});

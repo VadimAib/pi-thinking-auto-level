@@ -12,6 +12,10 @@
  *
  * The model never changes, only the thinking level, so the prompt cache survives.
  *
+ * Picking a physical model in `/model` is read as "route to that model": the extension remembers
+ * it as the target and returns the session to the virtual model, so per-request levels keep
+ * working. Set `followModelSwitch: false` to keep the model picker authoritative instead.
+ *
  * Usage: pi -e . --model auto/effort
  */
 
@@ -82,6 +86,8 @@ interface Runtime {
 	loaded: LoadConfigResult;
 	backend?: Backend;
 	backendKey?: string;
+	/** Physical model the user picked in `/model`; overrides "the model that answered last". */
+	pinned?: Model<Api>;
 	last?: { decision: RouteDecision; reason: string; model: string; at: number };
 	lastError?: string;
 }
@@ -123,8 +129,14 @@ export default function (pi: ExtensionAPI) {
 		return runtime.backend;
 	}
 
-	/** Physical model to route to: the one that answered last, else the first reasoning model. */
+	/** Physical model to route to: the pinned choice, else the one that answered last. */
 	function pickModel(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): Model<Api> | undefined {
+		const pinned = runtime.pinned;
+		if (pinned) {
+			// A pinned model can disappear from the registry (provider removed, auth revoked).
+			if (ctx.modelRegistry.find(pinned.provider, pinned.id)) return pinned;
+			runtime.pinned = undefined;
+		}
 		const previous = request.previous?.model ?? request.failed?.model;
 		if (previous && isPhysical(previous)) return previous;
 		// `getAvailable()` is the auth-checked list; `getAll()` is the fallback when it is empty.
@@ -286,5 +298,37 @@ export default function (pi: ExtensionAPI) {
 		await runtime.backend?.dispose?.().catch(() => undefined);
 		runtime.backend = undefined;
 		runtime.backendKey = undefined;
+	});
+
+	/**
+	 * A physical model picked in `/model` is a routing target, not a way out of the extension.
+	 * Without this, the session silently leaves the virtual model and per-request levels stop —
+	 * no error, no notice, just a footer that stops changing.
+	 */
+	pi.on("model_select", async (event, ctx) => {
+		if (!runtime.config.followModelSwitch) return;
+		const chosen = event.model;
+		if (chosen.provider === PROVIDER && chosen.id === MODEL_ID) return;
+		if (!isPhysical(chosen)) return;
+		runtime.pinned = chosen;
+		const virtual = ctx.modelRegistry.find(PROVIDER, MODEL_ID);
+		if (!virtual) {
+			ctx.ui.notify(
+				`pi-thinking-auto-level: routing to ${chosen.provider}/${chosen.id}, but ${PROVIDER}/${MODEL_ID} is not registered — per-request levels are off.`,
+				"warning",
+			);
+			return;
+		}
+		if (!(await pi.setModel(virtual))) {
+			ctx.ui.notify(
+				`pi-thinking-auto-level: cannot return to ${PROVIDER}/${MODEL_ID} — per-request levels are off.`,
+				"warning",
+			);
+			return;
+		}
+		ctx.ui.notify(
+			`pi-thinking-auto-level: routing to ${chosen.provider}/${chosen.id} with per-request levels.`,
+			"info",
+		);
 	});
 }

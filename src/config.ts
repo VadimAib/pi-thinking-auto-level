@@ -47,6 +47,12 @@ export interface Config {
 	 * An existing default is never overwritten. Set to `false` to keep model selection manual.
 	 */
 	autoActivate: boolean;
+	/**
+	 * When a physical model is picked, treat it as the routing target and return the session to
+	 * the virtual model. Without this, picking a physical model silently leaves the extension out
+	 * of the request path. Set to `false` to keep the model picker authoritative.
+	 */
+	followModelSwitch: boolean;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -62,6 +68,7 @@ export const DEFAULT_CONFIG: Config = {
 	downshiftContinuations: true,
 	showStatus: true,
 	autoActivate: true,
+	followModelSwitch: true,
 };
 
 /** The agent directory pi uses: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`. */
@@ -168,6 +175,7 @@ export function normalizeConfig(raw: unknown, env: NodeJS.ProcessEnv = process.e
 		downshiftContinuations: asBoolean(root.downshiftContinuations, DEFAULT_CONFIG.downshiftContinuations),
 		showStatus: asBoolean(root.showStatus, DEFAULT_CONFIG.showStatus),
 		autoActivate: asBoolean(root.autoActivate, DEFAULT_CONFIG.autoActivate),
+		followModelSwitch: asBoolean(root.followModelSwitch, DEFAULT_CONFIG.followModelSwitch),
 	};
 }
 
@@ -229,6 +237,7 @@ export function exampleConfig(): string {
 			downshiftContinuations: true,
 			showStatus: true,
 			autoActivate: true,
+			followModelSwitch: true,
 		},
 		null,
 		"\t",
