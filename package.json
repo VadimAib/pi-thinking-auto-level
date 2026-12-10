@@ -1,53 +1,53 @@
 {
-	"name": "pi-thinking-auto-level",
-	"version": "0.1.0",
-	"description": "Per-request thinking-level routing for Pi, powered by a local model.",
-	"type": "module",
-	"license": "MIT",
-	"author": "VadimAib <tribebia@gmail.com>",
-	"repository": {
-		"type": "git",
-		"url": "git+https://github.com/VadimAib/pi-thinking-auto-level.git"
-	},
-	"homepage": "https://github.com/VadimAib/pi-thinking-auto-level#readme",
-	"bugs": {
-		"url": "https://github.com/VadimAib/pi-thinking-auto-level/issues"
-	},
-	"keywords": [
-		"pi-package",
-		"pi-extension",
-		"pi",
-		"thinking",
-		"reasoning",
-		"local-llm",
-		"llama-cpp",
-		"gguf"
-	],
-	"files": [
-		"src",
-		"README.md",
-		"LICENSE"
-	],
-	"pi": {
-		"extensions": [
-			"./src/index.ts"
-		]
-	},
-	"scripts": {
-		"typecheck": "tsc --noEmit",
-		"test": "vitest --run",
-		"test:watch": "vitest"
-	},
-	"dependencies": {
-		"node-llama-cpp": "^3.22.4"
-	},
-	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*"
-	},
-	"devDependencies": {
-		"@earendil-works/pi-coding-agent": "1.8.0",
-		"@types/node": "^24.0.0",
-		"typescript": "^5.9.0",
-		"vitest": "^3.2.0"
-	}
+  "name": "pi-thinking-auto-level",
+  "version": "0.1.1",
+  "description": "Per-request thinking-level routing for Pi, powered by a local model.",
+  "type": "module",
+  "license": "MIT",
+  "author": "VadimAib <tribebia@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VadimAib/pi-thinking-auto-level.git"
+  },
+  "homepage": "https://github.com/VadimAib/pi-thinking-auto-level#readme",
+  "bugs": {
+    "url": "https://github.com/VadimAib/pi-thinking-auto-level/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "thinking",
+    "reasoning",
+    "local-llm",
+    "llama-cpp",
+    "gguf"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest --run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "node-llama-cpp": "^3.22.4"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
 }

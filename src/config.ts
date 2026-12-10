@@ -42,6 +42,11 @@ export interface Config {
 	downshiftContinuations: boolean;
 	/** Show the last routing decision in the footer. */
 	showStatus: boolean;
+	/**
+	 * Point new sessions at the virtual model when `settings.json` has no `defaultModel`.
+	 * An existing default is never overwritten. Set to `false` to keep model selection manual.
+	 */
+	autoActivate: boolean;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -56,6 +61,7 @@ export const DEFAULT_CONFIG: Config = {
 	directLevel: "low",
 	downshiftContinuations: true,
 	showStatus: true,
+	autoActivate: true,
 };
 
 /** The agent directory pi uses: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`. */
@@ -137,6 +143,7 @@ export function normalizeConfig(raw: unknown): Config {
 		directLevel: clampLevel(root.directLevel, low, high, DEFAULT_CONFIG.directLevel),
 		downshiftContinuations: asBoolean(root.downshiftContinuations, DEFAULT_CONFIG.downshiftContinuations),
 		showStatus: asBoolean(root.showStatus, DEFAULT_CONFIG.showStatus),
+		autoActivate: asBoolean(root.autoActivate, DEFAULT_CONFIG.autoActivate),
 	};
 }
 
@@ -182,6 +189,7 @@ export function exampleConfig(): string {
 			directLevel: "low",
 			downshiftContinuations: true,
 			showStatus: true,
+			autoActivate: true,
 		},
 		null,
 		"\t",

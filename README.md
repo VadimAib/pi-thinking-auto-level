@@ -43,16 +43,18 @@ The model never changes, only the thinking level, so the prompt cache survives.
 pi install npm:pi-thinking-auto-level
 ```
 
-Then select the virtual model:
+That is all. On the first session the extension points new sessions at the virtual model by writing
+`defaultProvider` / `defaultModel` into `settings.json` — **only if `defaultModel` is not already
+set**. An existing choice is never overwritten, and `pi --model <anything>` still wins over the
+default.
 
-```bash
-pi --model auto/effort
-```
+Restart pi (or pick **Auto (thinking level)** in `/model`) to activate the current session. Set
+`"autoActivate": false` in the extension config to keep model selection fully manual.
 
-or pick **Auto (thinking level)** in `/model`. The first run downloads the classifier
-(Gemma-3-1B, 769 MB, Q4_K_M) into `~/.pi/agent/` and loads it in-process through
-[node-llama-cpp](https://github.com/withcatai/node-llama-cpp). No compiler is needed: prebuilt
-binaries cover `win-x64`, `win-x64-cuda`, `win-x64-vulkan`, `win-arm64`, Linux and macOS.
+The first run downloads the classifier (Gemma-3-1B, 769 MB, Q4_K_M) into `~/.pi/agent/` and loads
+it in-process through [node-llama-cpp](https://github.com/withcatai/node-llama-cpp). No compiler is
+needed: prebuilt binaries cover `win-x64`, `win-x64-cuda`, `win-x64-vulkan`, `win-arm64`, Linux and
+macOS.
 
 To try it without installing:
 
@@ -128,6 +130,20 @@ Missing or invalid files fall back to the defaults below.
 | `directLevel` | level for compaction and extension calls |
 | `downshiftContinuations` | step down after read-only tool results |
 | `showStatus` | show the last decision in the footer |
+| `autoActivate` | write `defaultProvider`/`defaultModel` when no default is set (default `true`) |
+
+### Troubleshooting
+
+**The thinking level never changes.** The extension only routes requests addressed to the virtual
+model `auto/effort`. Check the footer: it should read `think <level> → <model>`. If it does not,
+the session is on a physical model — pick **Auto (thinking level)** in `/model`, or restart pi so
+the written default applies.
+
+**`defaultModel` was not written.** The extension only writes it when `defaultModel` is absent and
+`settings.json` parses. If you already have a `defaultModel`, it is left alone by design.
+
+**The classifier is slow on the first request.** The model is loaded once per process (~13 s on a
+cold start, ~250 ms per classification afterwards).
 
 ### Add your own model
 

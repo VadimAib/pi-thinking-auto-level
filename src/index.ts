@@ -15,6 +15,8 @@
  * Usage: pi -e . --model auto/effort
  */
 
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { classify, HttpBackend, type Backend } from "./classifier.ts";
@@ -26,6 +28,46 @@ import { clampLevel, isLevel, snapToSupported, type Level } from "./router.ts";
 const PROVIDER = "auto";
 const MODEL_ID = "effort";
 const STATUS_KEY = "thinking-auto-level";
+const SETTINGS_FILE = "settings.json";
+
+/**
+ * Make the extension work out of the box: if `settings.json` has no `defaultModel`, point new
+ * sessions at the virtual model. An existing choice is never overwritten.
+ *
+ * Returns `"written"` when the default was just set, `"present"` when a default already exists,
+ * and `"skipped"` when the file is unreadable/unparsable or `autoActivate` is off.
+ */
+function ensureDefaultModel(enabled: boolean): "written" | "present" | "skipped" {
+	if (!enabled) return "skipped";
+	const path = join(agentDir(), SETTINGS_FILE);
+	let text: string | undefined;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch {
+		text = undefined;
+	}
+	let settings: Record<string, unknown> = {};
+	if (text !== undefined) {
+		try {
+			const parsed = JSON.parse(text);
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "skipped";
+			settings = parsed as Record<string, unknown>;
+		} catch {
+			// A broken settings file is pi's problem to report; never rewrite it here.
+			return "skipped";
+		}
+	}
+	const current = settings.defaultModel;
+	if (typeof current === "string" && current.trim() !== "") return "present";
+	settings.defaultProvider = PROVIDER;
+	settings.defaultModel = MODEL_ID;
+	try {
+		writeFileSync(path, JSON.stringify(settings));
+		return "written";
+	} catch {
+		return "skipped";
+	}
+}
 
 /** Levels offered on the virtual model. `off` is not offered: routing is about thinking effort. */
 const SELECTABLE_LEVELS: readonly Level[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -220,6 +262,24 @@ export default function (pi: ExtensionAPI) {
 			].filter(Boolean);
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		const active = ctx.model?.provider === PROVIDER && ctx.model?.id === MODEL_ID;
+		const activation = ensureDefaultModel(runtime.config.autoActivate);
+		if (activation === "written") {
+			ctx.ui.notify(
+				`pi-thinking-auto-level: default model set to ${PROVIDER}/${MODEL_ID}. ` +
+					(active ? "Active." : "Restart pi or pick \"Auto (thinking level)\" to activate now."),
+				"info",
+			);
+			return;
+		}
+		if (active || !runtime.config.autoActivate) return;
+		ctx.ui.notify(
+			`pi-thinking-auto-level: inactive — select "Auto (thinking level)" to enable per-request thinking levels.`,
+			"info",
+		);
 	});
 
 	pi.on("session_shutdown", async () => {
