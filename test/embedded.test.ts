@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EmbeddedBackend, modelPath, type ChatSessionFactory, type LlamaLike } from "../src/embedded.ts";
+import { EmbeddedBackend, llamaLogger, modelPath, type ChatSessionFactory, type LlamaLike } from "../src/embedded.ts";
 
 const spec = { repo: "unsloth/gemma-3-1b-it-GGUF", file: "gemma-3-1b-it-Q4_K_M.gguf", family: "gemma3" as const };
 
@@ -82,5 +82,23 @@ describe("EmbeddedBackend", () => {
 	it("reports its name", () => {
 		const backend = new EmbeddedBackend({ modelsDir, spec });
 		expect(backend.name).toBe("embedded gemma-3-1b-it-Q4_K_M");
+	});
+});
+
+describe("llamaLogger", () => {
+	it("drops only the control-looking token warning and forwards everything else", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const info = vi.spyOn(console, "info").mockImplementation(() => {});
+		const log = llamaLogger();
+		log("warn", "load: control-looking token:   212 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden");
+		expect(warn).not.toHaveBeenCalled();
+		log("warn", "falling back to CPU");
+		expect(warn).toHaveBeenLastCalledWith("[node-llama-cpp] falling back to CPU");
+		log("error", "failed to load model");
+		expect(warn).toHaveBeenLastCalledWith("[node-llama-cpp] failed to load model");
+		log("info", "loaded model");
+		expect(info).toHaveBeenLastCalledWith("[node-llama-cpp] loaded model");
+		warn.mockRestore();
+		info.mockRestore();
 	});
 });

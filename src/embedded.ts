@@ -232,11 +232,29 @@ export class EmbeddedBackend implements Backend {
 	}
 }
 
+/**
+ * Logger for node-llama-cpp that mirrors the default console logger but drops one
+ * harmless warning llama.cpp prints at model load: for GGUF files where a
+ * control-looking token (e.g. `</s>`) is missing the control flag in the
+ * tokenizer metadata, it logs `control-looking token ... its type will be
+ * overridden` and fixes the type itself. That message is dropped; everything
+ * else is forwarded to the console exactly like the default logger.
+ */
+export function llamaLogger() {
+	return (level: string, message: string) => {
+		if (level === "warn" && message.includes("control-looking token")) return;
+		const line = `[node-llama-cpp] ${message}`;
+		if (level === "debug") console.debug(line);
+		else if (level === "info" || level === "log") console.info(line);
+		else console.warn(line);
+	};
+}
+
 async function defaultLoadLlama(): Promise<LlamaLike> {
 	const module = (await import("node-llama-cpp")) as unknown as {
 		getLlama(options?: Record<string, unknown>): Promise<LlamaLike>;
 	};
-	return module.getLlama({ gpu: "auto" });
+	return module.getLlama({ gpu: "auto", logger: llamaLogger() });
 }
 
 async function defaultSessions(): Promise<ChatSessionFactory> {
