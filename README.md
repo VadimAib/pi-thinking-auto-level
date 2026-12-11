@@ -2,10 +2,10 @@
 
 Per-request thinking-level routing for Pi, powered by a local model.
 
-Pi picks a thinking level once per prompt. This extension picks one **before every request** the
-agent makes — the first request after your message, each follow-up after tool results, and retries
-— using a small model that runs inside the pi process. No API keys, no rate limits, no network
-round trips.
+Pi holds one thinking level for the whole session: you change it by hand, or it changes when you
+switch models. This extension picks one **before every request** the agent makes — the first request
+after your message, each follow-up after tool results, and retries — using a small model that runs
+inside the pi process. No API keys, no rate limits, no network round trips.
 
 ```bash
 pi install npm:pi-thinking-auto-level
@@ -66,8 +66,10 @@ Restart pi (or pick **Auto (thinking level)** in `/model`) to activate the curre
 
 The first run downloads the classifier (Gemma-3-1B, 769 MB, Q4_K_M) into `~/.pi/agent/` and loads
 it in-process through [node-llama-cpp](https://github.com/withcatai/node-llama-cpp). No compiler is
-needed: prebuilt binaries cover `win-x64`, `win-x64-cuda`, `win-x64-vulkan`, `win-arm64`, Linux and
-macOS.
+needed: node-llama-cpp ships prebuilt binaries as separate packages (`@node-llama-cpp/win-x64`,
+`win-x64-cuda`, `win-x64-vulkan`, `win-arm64`, `linux-x64`, `linux-arm64`, `linux-armv7l`,
+`linux-riscv64`, `mac-x64`, `mac-arm64-metal`), and the install picks the one for your platform.
+A build from source only happens on a platform none of them covers.
 
 To try it without installing:
 
@@ -75,7 +77,7 @@ To try it without installing:
 pi -e npm:pi-thinking-auto-level --model auto/effort
 ```
 
-On npm 12 and later, `npm` prints an `install-scripts` warning while installing this package. It
+On npm 11.18 and later, `npm` prints an `install-scripts` warning while installing this package. It
 refers to the install scripts of `node-llama-cpp`, which downloads its prebuilt binaries. Pi installs
 package dependencies itself, and the classifier works with the default settings; approving the
 scripts with `npm install-scripts approve node-llama-cpp` only silences the warning.
@@ -93,10 +95,12 @@ For a `user` request the classifier does two small jobs, and the code does the r
 | `medium` | small self-contained feature, single-spot bugfix, explaining one piece of code |
 | `high` | spans multiple files, real debugging, design decision, multi-part refactor |
 
-**2. Effort request.** Two one-word yes/no detectors ask, with a few worked examples, whether the
-user explicitly asked to think harder or to think less. The examples are multilingual on purpose and
-the question says "in any language", so synonyms and other languages generalize without any phrase
-list in code. A task that merely sounds difficult is not a request.
+**2. Effort request.** Two detectors ask whether the user explicitly asked to think harder or to
+think less. The "harder" one is a yes/no question with a few worked examples; the "less" one asks for
+a **quote** of the words that ask for less effort, and the code checks the quote against the message.
+The examples are multilingual on purpose and the question says "in any language", so synonyms and
+other languages generalize without any phrase list in code. A task that merely sounds difficult is
+not a request.
 
 **3. The band.** `resolveEffortLevel()` is deterministic:
 
@@ -114,9 +118,24 @@ only rates and detects; the combination is exact.
 
 A limitation, measured: the 1B detector is approximate. On a 32-row battery (16 "harder" phrasings
 across EN/RU/DE/FR/ES, 13 plain tasks with no instruction, 3 "less" phrasings) it reached the right
-band on 14/16 request rows, with no false positive on any plain task. The misses are soft paraphrases
-("reason deeply", "don't rush"); strong phrasings ("think hard", «хорошо подумай», «не торопись»,
-"Denk gut nach", …) are detected, including on trivial questions where the task itself gives no hint.
+band on 14/16 request rows. The misses are soft paraphrases ("reason deeply", "don't rush"); strong
+phrasings ("think hard", «хорошо подумай», «не торопись», "Denk gut nach", …) are detected, including
+on trivial questions where the task itself gives no hint.
+
+The "think less" detector is the weaker half. It does not answer yes/no: it is asked to **quote** the
+words that ask for less effort, and the code checks that the quote really occurs in the message and
+is short enough to be an instruction (at most 8 words). A hallucinated or over-long quote counts as
+"no". Measured on 10 plain prompts and 3 "less" prompts, three runs: 1 false positive instead of 6,
+with the same 3 of 3 recall. On the full battery 4 of 13 plain rows still pick up a spurious "less"
+(the model quotes a short fragment of the task). The damage is bounded by the band table — on
+`minimal` and `low` tasks a spurious "less" changes nothing or turns thinking off, and on `medium` it
+changes nothing — but a plain `high` task can be pulled down to `medium`. Set `maxLevel` or use a
+fixed level if that matters for your work.
+
+**Very short instructions (one or two words, e.g. "Briefly." or "Be quick.") are not detected.** The
+quote must be at least two words long and end in punctuation to be accepted as an instruction; a
+single word is indistinguishable from the model echoing the first word of the task. Use a slightly
+longer phrasing ("Briefly, keep it short.") if you need it detected.
 
 ### Continuations
 
@@ -132,6 +151,9 @@ Tool results that arrived after the last user message decide the next request:
 With the default unbounded range a long read-only streak can reach `off` — thinking off for that
 request. Set `minLevel` to keep a floor.
 
+The step is one per request, not per tool result: five parallel `read` calls in a single turn count
+as one downshift.
+
 ### Levels
 
 `off` → `minimal` → `low` → `medium` → `high` → `xhigh` → `max`, weakest first.
@@ -141,6 +163,59 @@ request. Set `minLevel` to keep a floor.
 - The router moves freely over the whole scale by default; `minLevel` / `maxLevel` clamp it.
 - The chosen level is snapped to the target model's supported levels, so a model that cannot do
   `minimal` gets `low` rather than an error.
+
+### `/thinking` and shift+tab
+
+Pi's own thinking-level controls — `/thinking` and the `shift+tab` cycle
+(`app.thinking.cycle`, `docs/keybindings.md`) — change the level the session holds. This extension
+does not read that level: every request addressed to `auto/effort` gets a level from the router, and
+the router ignores what the session holds. So on the virtual model those controls change nothing
+about what is dispatched; the footer keeps showing the level the router chose.
+
+That is deliberate. The virtual model advertises no levels of its own (`thinkingLevels: ["off"]`,
+`docs/virtual-models.md`: "`thinkingLevels` lists the levels offered for selection. It defaults to
+`["off"]`"), so there is no "selected" level for a control to move. To pin a level, either set
+`minLevel` / `maxLevel` in the config, or pick a real model in `/model` with
+`followModelSwitch: false` — then pi's controls work as usual, because the extension is out of the
+request path.
+
+### Config recipes
+
+**Always at least medium.** Never let a read-only streak or a trivial task drop below `medium`:
+
+```json
+{ "minLevel": "medium" }
+```
+
+A floor only raises: a task the classifier rates `high` still gets `high`.
+
+**Only go high on hard tasks.** Cap the router at `medium`; an explicit "think harder" still lifts
+the level, but only within the cap:
+
+```json
+{ "maxLevel": "medium" }
+```
+
+**Never above medium, and no classifier surprises.** Combine the cap with a fixed level for
+everything the classifier cannot rate:
+
+```json
+{ "maxLevel": "medium", "fallbackLevel": "medium", "downshiftContinuations": false }
+```
+
+`fallbackLevel` is clamped into `minLevel … maxLevel`, so it only takes effect when the classifier
+gives no answer — a rated task still uses its rating.
+
+**Fixed level, no routing.** Pick a real model in `/model` with `"followModelSwitch": false`. The
+extension goes quiet and pi's own level controls take over.
+
+### After `followModelSwitch: false`
+
+Setting `"followModelSwitch": false` and picking a real model leaves the session on that model: the
+extension stops routing, the footer shows pi's own level, and `/thinking` and `shift+tab` work
+normally. Picking **Auto (thinking level)** in `/model` again brings routing back — the extension
+registers the virtual model for the whole process, so it is still in the list. The level the session
+held on the real model is not carried over: the first routed request is classified from scratch.
 
 ### When the classifier is unavailable
 
@@ -284,6 +359,20 @@ then goes quiet until you pick Auto again.
 disk, longer on the first download). The extension starts loading at session start and waits for the
 load before the classifier timeout begins, so the first prompt is not counted as a failure. Later
 classifications take ~0.6–0.9 s on CPU.
+
+Both numbers are from one machine (Windows, CPU-only, Gemma-3-1B Q4_K_M, three runs): load 2.9–4.7 s
+(median 3.0 s), classification 0.6–1.0 s (median 0.9 s). A GPU offload or a faster CPU will be
+quicker; a slower one, slower.
+
+**The first run has no network.** The model file is downloaded on first use. If the download fails,
+the classifier reports the failure (`fetch failed` or an HTTP status) in `/thinking-auto-level`, and
+every request falls back to `fallbackLevel` — pi keeps working, it just stops choosing levels. The
+next request tries the download again; nothing is cached as broken. `warm()` at session start does
+not start a download, so the first prompt is not blocked by one.
+
+**The prompt is an image with no text.** The classifier reads text only, so an image-only message
+has nothing to rate: it is treated as an empty prompt and the request falls back to
+`fallbackLevel`. Add a line of text to the message if you want a level chosen for it.
 
 **The classifier is wrong about my prompt.** Run `/thinking-auto-level probe` to see the raw answer
 and latency, and `/thinking-auto-level` to see the last decision and its source. Clamp the range with

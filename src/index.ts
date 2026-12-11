@@ -19,7 +19,7 @@
  * Usage: pi -e . --model auto/effort
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
@@ -40,35 +40,61 @@ const SETTINGS_FILE = "settings.json";
  *
  * Returns `"written"` when the default was just set, `"present"` when a default already exists,
  * and `"skipped"` when the file is unreadable/unparsable or `autoActivate` is off.
+ *
+ * Two pi processes can start at the same time. The write goes to a temp file in the same
+ * directory and is renamed into place, so a reader never sees a half-written file; and the
+ * settings are re-read just before the rename, so a `defaultModel` another process wrote in the
+ * meantime wins instead of being clobbered.
  */
 function ensureDefaultModel(enabled: boolean): "written" | "present" | "skipped" {
 	if (!enabled) return "skipped";
 	const path = join(agentDir(), SETTINGS_FILE);
-	let text: string | undefined;
-	try {
-		text = readFileSync(path, "utf8");
-	} catch {
-		text = undefined;
-	}
-	let settings: Record<string, unknown> = {};
-	if (text !== undefined) {
+	const read = (): Record<string, unknown> | undefined => {
+		let text: string;
+		try {
+			text = readFileSync(path, "utf8");
+		} catch {
+			// No file yet: start from an empty object.
+			return {};
+		}
 		try {
 			const parsed = JSON.parse(text);
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "skipped";
-			settings = parsed as Record<string, unknown>;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+			return parsed as Record<string, unknown>;
 		} catch {
 			// A broken settings file is pi's problem to report; never rewrite it here.
-			return "skipped";
+			return undefined;
 		}
-	}
-	const current = settings.defaultModel;
-	if (typeof current === "string" && current.trim() !== "") return "present";
+	};
+	const hasDefault = (settings: Record<string, unknown>): boolean =>
+		typeof settings.defaultModel === "string" && settings.defaultModel.trim() !== "";
+
+	const settings = read();
+	if (!settings) return "skipped";
+	if (hasDefault(settings)) return "present";
 	settings.defaultProvider = PROVIDER;
 	settings.defaultModel = MODEL_ID;
+	const temp = `${path}.${process.pid}.tmp`;
 	try {
-		writeFileSync(path, JSON.stringify(settings));
+		writeFileSync(temp, JSON.stringify(settings));
+		// Re-read: if another process set a default while we were writing, keep theirs.
+		const current = read();
+		if (current && hasDefault(current)) {
+			try {
+				unlinkSync(temp);
+			} catch {
+				// Best effort.
+			}
+			return "present";
+		}
+		renameSync(temp, path);
 		return "written";
 	} catch {
+		try {
+			unlinkSync(temp);
+		} catch {
+			// Best effort.
+		}
 		return "skipped";
 	}
 }
@@ -96,7 +122,10 @@ interface Runtime {
 	/** Physical model the user picked in `/model`; overrides "the model that answered last". */
 	pinned?: Model<Api>;
 	last?: { decision: RouteDecision; reason: string; model: string; at: number };
+	/** Last real failure (classifier error, route error). */
 	lastError?: string;
+	/** Last progress message from the model download. Kept apart so it cannot hide an error. */
+	progress?: string;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -130,7 +159,9 @@ export default function (pi: ExtensionAPI) {
 				modelsDir: agentDir(),
 				spec,
 				...(classifier.gpuLayers !== undefined ? { gpuLayers: classifier.gpuLayers } : {}),
-				onProgress: (message) => runtime.lastError === message ? undefined : (runtime.lastError = message),
+				onProgress: (message) => {
+					runtime.progress = message;
+				},
 			});
 		}
 		return runtime.backend;
@@ -292,6 +323,7 @@ export default function (pi: ExtensionAPI) {
 							: "")
 					: "last: no request routed yet",
 				runtime.lastError ? `last error: ${runtime.lastError}` : "",
+				runtime.progress ? `progress: ${runtime.progress}` : "",
 			].filter(Boolean);
 			ctx.ui.notify(lines.join("\n"), "info");
 		},

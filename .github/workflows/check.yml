@@ -1,0 +1,56 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      # The tarball must contain exactly the shipped files: no tests, no .dev, no stray files.
+      - name: Check the published file list
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const raw = require("./pack.json");
+            // npm 11 returns an array of pack results; npm 12 returns an object keyed by name.
+            const entry = Array.isArray(raw) ? raw[0] : Object.values(raw)[0];
+            const files = entry.files.map((f) => f.path).sort();
+            const expected = [
+              "CHANGELOG.md",
+              "LICENSE",
+              "README.md",
+              "package.json",
+              "src/classifier.ts",
+              "src/config.ts",
+              "src/decide.ts",
+              "src/embedded.ts",
+              "src/index.ts",
+              "src/router.ts",
+            ].sort();
+            const missing = expected.filter((f) => !files.includes(f));
+            const extra = files.filter((f) => !expected.includes(f));
+            if (missing.length || extra.length) {
+              console.error("missing:", missing, "extra:", extra);
+              process.exit(1);
+            }
+            console.log("tarball file list ok:", files.length, "files");
+          '

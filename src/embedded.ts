@@ -176,6 +176,14 @@ export class EmbeddedBackend implements Backend {
 	private context?: LlamaContextLike;
 	private session?: ChatSessionLike;
 	private loading?: Promise<void>;
+	/**
+	 * Serialises prompts. One `LlamaChatSession` cannot answer two prompts at once: the second
+	 * call's `resetChatHistory()` wipes the first call's context mid-generation, and the answers
+	 * come back wrong (measured: "Think hard before answering" flips from `yes` to `no` when the
+	 * difficulty question runs concurrently). `classify()` runs two questions in parallel, so the
+	 * queue is what keeps that safe.
+	 */
+	private queue: Promise<unknown> = Promise.resolve();
 
 	constructor(options: EmbeddedBackendOptions) {
 		this.options = options;
@@ -205,7 +213,10 @@ export class EmbeddedBackend implements Backend {
 			this.llama = llama;
 			this.model = await llama.loadModel({ modelPath: path, gpuLayers: this.options.gpuLayers ?? "auto" });
 			// `sequences: 2` avoids "No sequences left" when a previous sequence is still alive.
-			this.context = await this.model.createContext({ contextSize: 2048, sequences: 2 });
+			// 4096, not 2048: a 4000-character prompt is up to ~4000 tokens in CJK (measured with the
+			// model's own tokenizer: 3964 for the `harder` question, 2099 for Arabic), which does not
+			// fit 2048. The worst case is ~4000 tokens of prompt plus 8 of answer.
+			this.context = await this.model.createContext({ contextSize: 4096, sequences: 2 });
 			const sessions = this.options.sessions ?? (await defaultSessions());
 			const family = this.options.family ?? this.options.spec.family;
 			this.session = sessions.create({
@@ -215,16 +226,41 @@ export class EmbeddedBackend implements Backend {
 		})();
 		try {
 			await this.loading;
+		} catch (error) {
+			// A failed load must not leave half-built state behind: the next `load()` would see a
+			// non-empty `this.llama`/`this.model` and skip re-creating them, or leak a llama instance
+			// that was never disposed. Release what was built, then let the error through.
+			await this.release();
+			throw error;
 		} finally {
 			this.loading = undefined;
 		}
 	}
 
-	async complete(task: string): Promise<string> {
+	/** Dispose everything built so far, ignoring failures. */
+	private async release(): Promise<void> {
+		this.session?.dispose?.();
+		await this.context?.dispose?.().catch(() => undefined);
+		await this.model?.dispose?.().catch(() => undefined);
+		await this.llama?.dispose?.().catch(() => undefined);
+		this.session = undefined;
+		this.context = undefined;
+		this.model = undefined;
+		this.llama = undefined;
+	}
+
+	async complete(task: string, _signal?: AbortSignal): Promise<string> {
 		return this.completeRaw(buildPrompt(task));
 	}
 
-	async completeRaw(text: string): Promise<string> {
+	async completeRaw(text: string, _signal?: AbortSignal): Promise<string> {
+		const run = this.queue.then(() => this.promptNow(text));
+		// Keep the chain alive after a failure: a rejected link would poison every later call.
+		this.queue = run.catch(() => undefined);
+		return run;
+	}
+
+	private async promptNow(text: string): Promise<string> {
 		await this.load();
 		const session = this.session;
 		if (!session) throw new Error("classifier model is not loaded");
@@ -233,21 +269,16 @@ export class EmbeddedBackend implements Backend {
 		// into the context, eventually overflowing the window and degrading later calls.
 		session.resetChatHistory?.();
 		return session.prompt(text, {
-			maxTokens: 8,
+			// 8 was enough for a one-word answer; the "less" detector now asks for a quote, and a
+			// quote needs room. Generation still stops at the chat template's stop token.
+			maxTokens: 24,
 			temperature: 0,
 			trimWhitespaceSuffix: true,
 		});
 	}
 
 	async dispose(): Promise<void> {
-		this.session?.dispose?.();
-		await this.context?.dispose?.();
-		await this.model?.dispose?.();
-		await this.llama?.dispose?.();
-		this.session = undefined;
-		this.context = undefined;
-		this.model = undefined;
-		this.llama = undefined;
+		await this.release();
 	}
 }
 

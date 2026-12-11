@@ -1,6 +1,6 @@
 {
   "name": "pi-thinking-auto-level",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Per-request thinking-level routing for Pi, powered by a local model.",
   "type": "module",
   "license": "MIT",
@@ -26,6 +26,7 @@
   "files": [
     "src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "pi": {
@@ -34,7 +35,10 @@
     ]
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest --run --config .dev/vitest.config.ts",
+    "battery": "npx --yes tsx .dev/tools/classifier-battery.ts",
+    "verify": "npm run typecheck && npm run test && npm run battery"
   },
   "dependencies": {
     "node-llama-cpp": "^3.22.4"
@@ -45,6 +49,10 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.0",
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }

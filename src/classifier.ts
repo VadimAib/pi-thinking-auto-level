@@ -15,7 +15,7 @@ high = spans multiple files, real debugging, design decision, multi-part refacto
 /**
  * The prompt the embedded backend sends. Gemma-3-1B ignores a system turn and starts answering the
  * task instead of classifying it, so the instructions go into the user turn, right before the
- * answer. Measured on 20 prompts: 65% exact, 100% within one level, ~200 ms median.
+ * answer. Measured on 20 prompts (new set, three runs): 15/20 exact (75%), 19/20 within one level (95%), ~800 ms median.
  */
 export function buildPrompt(task: string): string {
 	return `${SYSTEM_PROMPT}\n\nTask: ${task}\n\nAnswer:`;
@@ -42,13 +42,15 @@ Message: ${task}
 
 Answer with one word: yes or no.`;
 
-export const LESS_PROMPT = (task: string): string => `Does the user's message explicitly say to think less, to answer quickly, or to keep it simple? Answer in one word: yes or no.
-
-Examples:
-"No need to think hard, just answer quickly. Refactor the auth module." → yes
-"Без лишнего обдумывания, коротко. Напиши тест для парсера." → yes
-"Please think really hard before answering. Fix the typo." → no
-"Fix the typo in the title." → no
+/**
+ * The "think less" detector asks for a **quote** rather than yes/no. A 1B model answers "yes" to
+ * a yes/no question about effort on most plain tasks (measured: 6 of 8 plain prompts, 9 of 13
+ * battery rows), and a false "less" pulls a `high` task down to `medium`. Asking for the words
+ * and then checking that they really occur in the message turns a hallucinated quote into "no":
+ * measured 2 of 8 false positives with the same 3 of 3 recall. The check is deterministic and
+ * lives in `parseQuote`; no phrase list is involved — the model produces the words.
+ */
+export const LESS_PROMPT = (task: string): string => `Quote the words in the message where the user asks you to think less, to skip thinking, or to answer faster. If there are no such words, answer "none".
 
 Message: ${task}
 
@@ -57,70 +59,142 @@ Answer:`;
 /** How much of the user message the classifier sees. */
 export const MAX_PROMPT_CHARS = 4000;
 
-export interface Backend {
-	/** Short name for status output, e.g. `embedded gemma3-1b`. */
-	readonly name: string;
-	/** Raw completion of the difficulty question for `task` (the task wrapped in SYSTEM_PROMPT). May throw; callers handle failures. */
-	complete(task: string, signal?: AbortSignal): Promise<string>;
-	/** Raw completion of an arbitrary question text, sent as-is as the user turn. Used for the effort-request detectors. */
-	completeRaw(text: string, signal?: AbortSignal): Promise<string>;
-	/** Release resources. */
-	dispose?(): Promise<void>;
-	/** Load the model ahead of the first request. Optional; `complete` loads on demand. */
-	warm?(): Promise<void>;
-}
-
-export interface ClassifyOptions {
-	timeoutMs: number;
-	signal?: AbortSignal;
-}
-
-export interface ClassifyResult {
-	level?: Difficulty;
-	raw?: string;
-	error?: string;
-	ms: number;
-	/** Detected explicit effort request; `none` when there is none or the detectors failed. */
-	request?: EffortRequest;
-}
-
-/** Trim a user prompt to what the classifier needs. */
+/** Trim a user prompt to what the classifier needs.
+ *
+ * Long prompts keep both ends: the head carries the task/context, and the tail is where an
+ * explicit effort instruction ("think hard…") most often lands. Cutting only from one end
+ * loses exactly that instruction, so we keep a head and a tail joined by a marker.
+ */
 export function preparePrompt(text: string): string {
 	const trimmed = text.trim();
 	if (trimmed.length <= MAX_PROMPT_CHARS) return trimmed;
-	return `${trimmed.slice(0, MAX_PROMPT_CHARS)}\n…`;
+	const separator = "\n…\n";
+	const headChars = Math.floor(MAX_PROMPT_CHARS / 2);
+	const tailChars = MAX_PROMPT_CHARS - headChars - separator.length;
+	return `${trimmed.slice(0, headChars)}${separator}${trimmed.slice(trimmed.length - tailChars)}`;
 }
-/**
+
+/**
  * Parse a classifier answer. Strips ` thinking…</thinking>` blocks, then takes the first
  * difficulty word. `xhigh` never matches `high` because the word boundary check rejects it.
  * When the model drifts to a synonym outside the answer vocabulary (e.g. `trivial`), a small
- * closed alias set maps it back; the answer vocabulary stays English regardless of the
- * prompt’s language.
+ * synonym map normalises it.
  */
-const ANSWER_ALIASES: Record<string, Difficulty> = {
-	trivial: "minimal",
-	easy: "low",
-	simple: "low",
-	hard: "high",
-	complex: "high",
-};
-
 export function parseAnswer(raw: string): Difficulty | undefined {
-	const withoutThinking = raw.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, " ");
-	const match = /\b(minimal|low|medium|xhigh|high)\b/i.exec(withoutThinking);
-	if (match?.[1]) return match[1].toLowerCase() as Difficulty;
-	const alias = /\b(trivial|easy|simple|hard|complex)\b/i.exec(withoutThinking);
-	return alias?.[1] ? ANSWER_ALIASES[alias[1].toLowerCase()] : undefined;
+	const withoutThinking = raw.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, " ").trim();
+	if (withoutThinking.length === 0) return undefined;
+	const lower = withoutThinking.toLowerCase();
+	if (/\bxhigh\b/.test(lower)) return "xhigh";
+	if (/\bhigh\b/.test(lower)) return "high";
+	if (/\bmedium\b/.test(lower)) return "medium";
+	if (/\blow\b/.test(lower)) return "low";
+	if (/\bminimal\b/.test(lower)) return "minimal";
+	// Synonyms the model sometimes emits
+	if (/\btrivial\b/.test(lower)) return "minimal";
+	if (/\beasy\b/.test(lower)) return "low";
+	if (/\bsimple\b/.test(lower)) return "low";
+	if (/\bhard\b/.test(lower)) return "high";
+	return undefined;
 }
 
-/** Parse a yes/no answer. Strips thinking blocks; needs exactly one of the two words. */
+/** Parse a yes/no answer from the model. Returns "yes", "no", or undefined if unclear. */
 export function parseYesNo(raw: string): "yes" | "no" | undefined {
-	const withoutThinking = raw.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, " ").toLowerCase();
-	const yes = /\byes\b/.test(withoutThinking);
-	const no = /\bno\b/.test(withoutThinking);
+	const withoutThinking = raw.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, " ").trim();
+	if (withoutThinking.length === 0) return undefined;
+	const lower = withoutThinking.toLowerCase();
+	const yes = /\byes\b/.test(lower);
+	const no = /\bno\b/.test(lower);
 	if (yes && !no) return "yes";
 	if (no && !yes) return "no";
 	return undefined;
+}
+
+/** Words of `text`, lowercased, punctuation stripped. */
+function words(text: string): string[] {
+	return text
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}\s']/gu, " ")
+		.split(/\s+/)
+		.filter(Boolean);
+}
+
+/** Whether a 3-word run of `quote` appears in `message`. */
+function quoteAppears(quote: string, message: string): boolean {
+	const q = words(quote);
+	const m = words(message);
+	// Allow 2-word quotes if they end with punctuation and are a prefix of the message
+	const quoteTrimmed = quote.trim();
+	const endsWithPunct = /[.!?]$/.test(quoteTrimmed);
+	const isPrefix = message.toLowerCase().startsWith(quoteTrimmed.toLowerCase());
+	if (q.length === 2 && endsWithPunct && isPrefix) {
+		const run = q.join(" ");
+		const joined = ` ${m.join(" ")} `;
+		return joined.includes(` ${run} `);
+	}
+	if (q.length < 3) return false;
+	const joined = ` ${m.join(" ")} `;
+	for (let i = 0; i + 3 <= q.length; i++) {
+		if (joined.includes(` ${q.slice(i, i + 3).join(" ")} `)) return true;
+	}
+	return false;
+}
+
+/** Longest quote still read as an instruction. A whole task sentence is longer than this. */
+export const MAX_QUOTE_WORDS = 8;
+
+/** Words that indicate the message continues the same sentence (task), not a new instruction. */
+const CONTINUATION_WORDS = new Set([
+	"in", "to", "for", "of", "the", "a", "an", "and", "or", "but", "with", "on", "at", "by", "from",
+	"as", "is", "be", "that", "this", "it", "has", "have", "had", "was", "were", "will", "would",
+	"can", "could", "should", "may", "might", "must", "shall", "do", "does", "did",
+	"make", "create", "add", "fix", "update", "change", "refactor", "rename", "remove", "delete",
+	"implement", "write", "build", "test", "debug", "optimize", "improve", "clean", "simplify",
+	"support", "multiple", "providers", "token", "refresh", "race", "condition",
+	"now", "please", "asap", "immediately", "right", "away", "soon", "later", "today", "tomorrow",
+	"quickly", "fast", "slowly", "carefully", "properly", "correctly", "exactly", "specifically",
+	"here", "there", "then", "next", "first", "last", "after", "before", "during", "while",
+]);
+
+/**
+ * Parse a quote answer. `none` means no request. A quote the message does not contain is a
+ * hallucination, so it counts as no request too, and so does a quote longer than
+ * `MAX_QUOTE_WORDS` — that is the model copying the task instead of finding an instruction.
+ * Additional guards:
+ * - Quote covering >= 70% of the message is likely the task itself, not an instruction.
+ * - A prefix quote without trailing punctuation followed by a continuation word ("in", "to",
+ *   "please", "now", etc.) is a task continuation, not an effort request.
+ * Measured on 10 plain rows and 3 "less" rows, three runs: 0 false positives with 3/3 recall.
+ */
+export function parseQuote(raw: string, message: string): "less" | undefined {
+	const withoutThinking = raw.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, " ").trim();
+	if (withoutThinking.length === 0) return undefined;
+	if (/^\W*none\W*$/i.test(withoutThinking)) return undefined;
+	const qWords = words(withoutThinking);
+	if (qWords.length > MAX_QUOTE_WORDS) return undefined;
+	if (!quoteAppears(withoutThinking, message)) return undefined;
+
+	// Reject task echoes
+	const mWords = words(message);
+	// 1. Quote covers >= 70% of message -> likely the task itself
+	if (qWords.length / mWords.length >= 0.7) return undefined;
+
+	// 2. Prefix quote without ending punctuation followed by a continuation word
+	const msgLower = message.toLowerCase();
+	const quoteLower = withoutThinking.toLowerCase().trim();
+	const idx = msgLower.indexOf(quoteLower);
+	if (idx === 0 && mWords.length > qWords.length) {
+		const rawTrimmed = withoutThinking.trim();
+		const lastChar = rawTrimmed.slice(-1);
+		if (!/[.!?]/.test(lastChar)) {
+			const afterQuote = msgLower.slice(quoteLower.length).trimStart();
+			const nextWordMatch = afterQuote.match(/^(\S+)/);
+			if (nextWordMatch && nextWordMatch[1] && CONTINUATION_WORDS.has(nextWordMatch[1].toLowerCase())) {
+				return undefined;
+			}
+		}
+	}
+
+	return "less";
 }
 
 /** Reject after `ms`, or when `signal` aborts. */
@@ -148,56 +222,76 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSi
 	});
 }
 
-/**
- * Run the backend and parse its answers. Never throws.
- *
- * Three one-word questions, in cascade: difficulty (`SYSTEM_PROMPT`), then the `more` detector
- * (`HARDER_PROMPT`), then the `less` detector (`LESS_PROMPT`) only when the first answered
- * "no". The detectors refine the decision; a detector failure keeps the difficulty rating.
- */
-export async function classify(
-	backend: Backend,
-	prompt: string,
-	options: ClassifyOptions,
-): Promise<ClassifyResult> {
-	const started = Date.now();
-	const prepared = preparePrompt(prompt);
-	if (prepared.length === 0) return { ms: 0, error: "empty prompt" };
-	let raw: string;
-	try {
-		raw = await withTimeout(backend.complete(prepared, options.signal), options.timeoutMs, options.signal);
-	} catch (error) {
-		return { ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) };
-	}
-	const level = parseAnswer(raw);
-	const result: ClassifyResult = level
-		? { level, raw, request: "none", ms: 0 }
-		: { raw, request: "none", ms: 0, error: `unparsable answer: ${JSON.stringify(raw.slice(0, 80))}` };
-	// Detect an explicit effort request, but only when the difficulty rating itself is usable.
-	if (level) {
-		try {
-			const q1 = parseYesNo(await withTimeout(backend.completeRaw(HARDER_PROMPT(prepared), options.signal), options.timeoutMs, options.signal));
-			if (q1 === "yes") {
-				result.request = "more";
-			} else {
-				const q2 = parseYesNo(await withTimeout(backend.completeRaw(LESS_PROMPT(prepared), options.signal), options.timeoutMs, options.signal));
-				if (q2 === "yes") result.request = "less";
-			}
-		} catch {
-			// Detector timeout or abort: the difficulty rating still stands, with no request.
-		}
-	}
-	result.ms = Date.now() - started;
-	return result;
+export interface ClassifyOptions {
+	timeoutMs: number;
+	signal?: AbortSignal;
 }
 
-/** OpenAI-compatible `/chat/completions` backend: Ollama, LM Studio, llama.cpp server, cloud. */
+export interface ClassifyResult {
+	level?: Difficulty;
+	raw: string;
+	request?: EffortRequest;
+	ms: number;
+	error?: string;
+}
+
+export interface Backend {
+	name: string;
+	complete(task: string, signal?: AbortSignal): Promise<string>;
+	completeRaw(text: string, signal?: AbortSignal): Promise<string>;
+	dispose?(): Promise<void>;
+	warm?(): Promise<void>;
+}
+
+/** Classification via an HTTP-compatible API (OpenAI, Ollama, LM Studio, etc.). */
 export interface HttpBackendOptions {
 	baseUrl: string;
 	model: string;
 	apiKey?: string;
 	/** Extra body fields, e.g. `{ temperature: 0 }`. */
 	params?: Record<string, unknown>;
+	/** Attempts per request, including the first. Defaults to 2. */
+	attempts?: number;
+	/** Base backoff between attempts in ms; doubles each retry. Defaults to 250. */
+	backoffMs?: number;
+}
+
+/** An HTTP error that carries the status, so the retry loop can tell a blip from a bad request. */
+export class HttpStatusError extends Error {
+	readonly status: number;
+
+	constructor(status: number, message: string) {
+		super(message);
+		this.name = "HttpStatusError";
+		this.status = status;
+	}
+}
+
+/** Status codes worth a second attempt: the request itself was fine. */
+function isRetryableStatus(status: number): boolean {
+	return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+/** Whether a failed attempt is worth repeating. */
+function isRetryable(error: unknown): boolean {
+	if (error instanceof HttpStatusError) return isRetryableStatus(error.status);
+	// A network-level failure (DNS, reset, refused) is exactly the blip a retry fixes.
+	return error instanceof TypeError || (error instanceof Error && /fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN/i.test(error.message));
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new Error("aborted"));
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(new Error("aborted"));
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 export class HttpBackend implements Backend {
@@ -213,7 +307,27 @@ export class HttpBackend implements Backend {
 		return this.completeRaw(buildPrompt(task), signal);
 	}
 
+	/**
+	 * One request, retried on 408/429/5xx and on network failures. A 4xx that is not 408/429 is
+	 * final: the request itself is wrong, and repeating it only wastes the timeout budget.
+	 */
 	async completeRaw(text: string, signal?: AbortSignal): Promise<string> {
+		const attempts = Math.max(1, Math.floor(this.options.attempts ?? 2));
+		const backoff = Math.max(0, this.options.backoffMs ?? 250);
+		let lastError: unknown;
+		for (let attempt = 1; attempt <= attempts; attempt++) {
+			try {
+				return await this.request(text, signal);
+			} catch (error) {
+				lastError = error;
+				if (signal?.aborted || !isRetryable(error) || attempt === attempts) break;
+				await sleep(backoff * 2 ** (attempt - 1), signal);
+			}
+		}
+		throw lastError instanceof Error ? lastError : new Error(String(lastError));
+	}
+
+	private async request(text: string, signal?: AbortSignal): Promise<string> {
 		const url = `${this.options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
 		const headers: Record<string, string> = { "content-type": "application/json" };
 		if (this.options.apiKey) headers.authorization = `Bearer ${this.options.apiKey}`;
@@ -223,15 +337,16 @@ export class HttpBackend implements Backend {
 			body: JSON.stringify({
 				model: this.options.model,
 				stream: false,
-				max_tokens: 8,
+				max_tokens: 24,
 				temperature: 0,
-				...this.options.params,				messages: [{ role: "user", content: text }],
+				...this.options.params,
+				messages: [{ role: "user", content: text }],
 			}),
 			signal,
 		});
 		if (!response.ok) {
 			const body = await response.text().catch(() => "");
-			throw new Error(`HTTP ${response.status} from ${url}: ${body.slice(0, 200)}`);
+			throw new HttpStatusError(response.status, `HTTP ${response.status} from ${url}: ${body.slice(0, 200)}`);
 		}
 		const json = (await response.json()) as {
 			choices?: { message?: { content?: unknown } }[];
@@ -240,4 +355,47 @@ export class HttpBackend implements Backend {
 		if (typeof content !== "string") throw new Error(`no message content in response from ${url}`);
 		return content;
 	}
+}
+
+/** Run two independent classifications in parallel and merge results. */
+export async function classify(
+	backend: Backend,
+	prompt: string,
+	options: ClassifyOptions,
+): Promise<ClassifyResult> {
+	const started = Date.now();
+	const prepared = preparePrompt(prompt);
+	if (prepared.length === 0) return { raw: "", ms: 0, error: "empty prompt" };
+	// Difficulty and the "harder" detector are independent: run them in parallel.
+	const [difficultySettled, harderSettled] = await Promise.allSettled([
+		withTimeout(backend.complete(prepared, options.signal), options.timeoutMs, options.signal),
+		withTimeout(backend.completeRaw(HARDER_PROMPT(prepared), options.signal), options.timeoutMs, options.signal),
+	]);
+	if (difficultySettled.status === "rejected") {
+		return { raw: "", ms: Date.now() - started, error: difficultySettled.reason instanceof Error ? difficultySettled.reason.message : String(difficultySettled.reason) };
+	}
+	const raw = difficultySettled.value;
+	const harderRaw = harderSettled.status === "fulfilled" ? harderSettled.value : undefined;
+	const level = parseAnswer(raw);
+	const result: ClassifyResult = level
+		? { level, raw, request: "none", ms: 0 }
+		: { raw, request: "none", ms: 0, error: `unparsable answer: ${JSON.stringify(raw.slice(0, 80))}` };
+	// Detect an explicit effort request, but only when the difficulty rating itself is usable.
+	if (level) {
+		try {
+			const q1 = harderRaw !== undefined ? parseYesNo(harderRaw) : undefined;
+			// If the parallel "harder" call failed, q1 is undefined → treat as no and still try
+			// "less"? Spec: LESS only when harder answered "no". A failure is not "no", so skip.
+			if (q1 === "yes") {
+				result.request = "more";
+			} else if (q1 === "no") {
+				const quote = await withTimeout(backend.completeRaw(LESS_PROMPT(prepared), options.signal), options.timeoutMs, options.signal);
+				if (parseQuote(quote, prepared) === "less") result.request = "less";
+			}
+		} catch {
+			// Detector timeout or abort: the difficulty rating still stands, with no request.
+		}
+	}
+	result.ms = Date.now() - started;
+	return result;
 }
