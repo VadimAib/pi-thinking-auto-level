@@ -136,6 +136,12 @@ export interface LlamaSequenceLike {
 /** One chat session over a context sequence. */
 export interface ChatSessionLike {
 	prompt(text: string, options?: Record<string, unknown>): Promise<string>;
+	/**
+	 * Drop the accumulated chat history back to the initial state. node-llama-cpp's
+	 * `LlamaChatSession` remembers every user/model exchange, which is wrong for a
+	 * stateless classifier.
+	 */
+	resetChatHistory?(): void;
 	dispose?(): void;
 }
 
@@ -209,11 +215,19 @@ export class EmbeddedBackend implements Backend {
 		}
 	}
 
-	async complete(prompt: string): Promise<string> {
+	async complete(task: string): Promise<string> {
+		return this.completeRaw(buildPrompt(task));
+	}
+
+	async completeRaw(text: string): Promise<string> {
 		await this.load();
 		const session = this.session;
 		if (!session) throw new Error("classifier model is not loaded");
-		return session.prompt(buildPrompt(prompt), {
+		// The classifier is stateless: each prompt must be judged on its own. The session
+		// would otherwise accumulate every earlier exchange (and its `high`/`medium` answers)
+		// into the context, eventually overflowing the window and degrading later calls.
+		session.resetChatHistory?.();
+		return session.prompt(text, {
 			maxTokens: 8,
 			temperature: 0,
 			trimWhitespaceSuffix: true,

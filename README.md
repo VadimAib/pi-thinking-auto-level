@@ -19,7 +19,7 @@ step that does.
 
 | | Level chosen | What happens |
 |---|---|---|
-| `user` | local classifier | the prompt is rated minimal / low / medium / high |
+| `user` | local classifier | the prompt is rated for difficulty, an explicit "think harder" / "think less" request is detected, and the two are combined into a level |
 | `continuation` | rules | read-only tool results step down one level, edits and failures hold |
 | `retry` | previous attempt | the retry keeps the level that failed |
 | `direct` | config | compaction and extension calls use `directLevel` |
@@ -112,8 +112,8 @@ Missing or invalid files fall back to the defaults below.
       }
     }
   },
-  "minLevel": "minimal",
-  "maxLevel": "high",
+  "minLevel": "off",
+  "maxLevel": "max",
   "directLevel": "low",
   "downshiftContinuations": true,
   "showStatus": true,
@@ -127,7 +127,7 @@ Missing or invalid files fall back to the defaults below.
 | `classifier.model` | key into `classifier.models` |
 | `classifier.timeoutMs` | give up and fall back after this long |
 | `classifier.gpuLayers` | layers to offload; defaults to `"auto"` |
-| `minLevel` / `maxLevel` | bounds for every decision |
+| `minLevel` / `maxLevel` | optional bounds; default is unbounded (`off … max`). Set both to clamp every decision into a narrower range |
 | `directLevel` | level for compaction and extension calls |
 | `downshiftContinuations` | step down after read-only tool results |
 | `showStatus` | show the last decision in the footer |
@@ -193,15 +193,17 @@ downloaded in this mode.
 | `httpModel` | Model name the endpoint knows. Defaults to `classifier.model` |
 | `apiKey` | Bearer token. Supports `$VAR` / `${VAR}` expansion from the environment |
 | `params` | Extra request-body fields, merged last (e.g. `temperature`, `top_p`) |
-| `timeoutMs` | Give up and fall back to the selected level after this long |
+| `timeoutMs` | Per-call deadline; a full classification makes up to three calls |
 
 `baseUrl` and `apiKey` both expand `$VAR` / `${VAR}` from the environment, so secrets can stay out
 of the config file. An unset variable is reported by `/auto-thinking status` instead of being sent
 literally.
 
-The endpoint must answer with one word: `minimal`, `low`, `medium`, or `high`. Anything else counts
-as a failed classification and falls back to the selected level. Requests use `stream: false`,
-`max_tokens: 8`, and `temperature: 0`.
+For each classification the extension sends up to three one-word questions: the difficulty rating
+(`minimal`, `low`, `medium`, or `high`), and two yes/no effort-request detectors. Anything else
+counts as a failed question: an unparsable difficulty rating falls back to the selected level,
+a failed detector is simply ignored. Requests use `stream: false`, `max_tokens: 8`, and
+`temperature: 0`.
 
 ## Commands
 
@@ -229,9 +231,34 @@ available reasoning model) and the level for this request. The router state — 
 `lastLevel`, `requests` — is stored on the session branch by Pi, so forks and `/tree` navigation see
 their own state.
 
+For a `user` request the classifier does two small jobs, and the code does the rest:
+
+1. **Difficulty.** The prompt is rated on a clean four-word scale (`minimal … high`). This is the
+   well-behaved part: ~100% within one level on the reference set.
+2. **Effort request.** Two one-word yes/no detectors ask, with a few worked examples, whether the
+   user explicitly asked to think harder or to think less. The examples are multilingual on
+   purpose and the question says "in any language", so synonyms and other languages generalize
+   without any phrase list in code.
+3. **The band.** `resolveEffortLevel()` is deterministic: a detected "think harder" lifts the level
+   to `high`, or `xhigh` when the task itself rates `high`. A detected "think less" lowers it to
+   `medium` (for `medium`/`high` tasks) or `low`. No request means the plain difficulty rating.
+
+So a trivial task plus "please think really hard" routes to `high`, while the same trivial task
+with no instruction routes to `low`. The model only classifies and detects; the combination is
+exact.
+
+A limitation, measured: the 1B detector is approximate. On the 30-row battery (14 "harder"
+phrasings across EN/RU/DE/FR/ES, 13 plain tasks with no instruction, 3 "less" phrasings) it
+reached the right band on 12/14 request rows, with no false positive on any plain task. The
+misses are soft paraphrases ("reason deeply", "don't rush"); strong phrasings ("think hard",
+«хорошо подумай», «не торопись», "Denk gut nach", …) are detected. If a missed "think harder"
+instruction bothers you, pick a physical model in `/model` (with `followModelSwitch: false`) for a
+fixed level on that session.
+
 Rules for continuations:
 
 - after `read`, `ls`, `grep`, `find`, `glob`, `web_search`, `web_fetch` → one step down, not below `minLevel`
+  (unbounded by default, so a long read-only streak can reach `off` — thinking off for that request)
 - after `edit`, `write`, `bash`, `patch` → hold
 - after a failed tool (`isError`) → hold
 - unknown tool set → hold

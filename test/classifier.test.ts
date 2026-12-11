@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify, HttpBackend, parseAnswer, preparePrompt, withTimeout, type Backend } from "../src/classifier.ts";
+import { classify, HARDER_PROMPT, HttpBackend, buildPrompt, LESS_PROMPT, parseAnswer, parseYesNo, preparePrompt, withTimeout, type Backend } from "../src/classifier.ts";
 import { downloadUrl, ensureModel, formatChat, modelPath } from "../src/embedded.ts";
 import { DEFAULT_CONFIG, normalizeConfig } from "../src/config.ts";
 
@@ -26,14 +26,41 @@ describe("parseAnswer", () => {
 		expect(parseAnswer("<thinking>medium</thinking>minimal")).toBe("minimal");
 	});
 
-	it("does not match xhigh as high", () => {
-		expect(parseAnswer("xhigh")).toBeUndefined();
-		expect(parseAnswer("xhigh high")).toBe("high");
+	it("reads xhigh as its own level, not as high", () => {
+		expect(parseAnswer("xhigh")).toBe("xhigh");
+		expect(parseAnswer("xhigh high")).toBe("xhigh");
+	});
+
+	it("maps out-of-vocabulary synonyms back to the scale", () => {
+		expect(parseAnswer("trivial")).toBe("minimal");
+		expect(parseAnswer("It is simple.")).toBe("low");
+		expect(parseAnswer("fairly hard")).toBe("high");
 	});
 
 	it("returns undefined for an unusable answer", () => {
 		expect(parseAnswer("")).toBeUndefined();
 		expect(parseAnswer("I think this is complicated")).toBeUndefined();
+	});
+});
+
+describe("parseYesNo", () => {
+	it("reads a bare answer", () => {
+		expect(parseYesNo("yes")).toBe("yes");
+		expect(parseYesNo("no")).toBe("no");
+	});
+
+	it("is case insensitive and tolerant of punctuation", () => {
+		expect(parseYesNo("YES.")).toBe("yes");
+		expect(parseYesNo("No\n")).toBe("no");
+	});
+
+	it("rejects answers containing both words", () => {
+		expect(parseYesNo("yes no")).toBeUndefined();
+		expect(parseYesNo("")).toBeUndefined();
+	});
+
+	it("strips thinking blocks first", () => {
+		expect(parseYesNo("</think>yes")).toBe("yes");
 	});
 });
 
@@ -46,6 +73,28 @@ describe("preparePrompt", () => {
 		const prepared = preparePrompt("x".repeat(10_000));
 		expect(prepared.length).toBeLessThan(4100);
 		expect(prepared.endsWith("…")).toBe(true);
+	});
+});
+
+describe("buildPrompt", () => {
+	it("appends the task and asks for a one-word answer", () => {
+		const prompt = buildPrompt("rename a to count");
+		expect(prompt).toContain("Task: rename a to count");
+		expect(prompt).toContain("Answer:");
+	});
+
+	it("keeps the difficulty prompt band-free", () => {
+		const prompt = buildPrompt("x");
+		expect(prompt).toMatch(/minimal, low, medium, high/);
+		expect(prompt).not.toMatch(/think harder/);
+	});
+
+	it("gives the detectors worked examples, not a phrase list", () => {
+		expect(HARDER_PROMPT("task")).toContain("Message: task");
+		expect(HARDER_PROMPT("task")).toMatch(/→ yes/);
+		expect(HARDER_PROMPT("task")).toMatch(/→ no/);
+		expect(LESS_PROMPT("task")).toContain("Message: task");
+		expect(LESS_PROMPT("task")).toMatch(/→ yes/);
 	});
 });
 
@@ -67,7 +116,12 @@ describe("withTimeout", () => {
 });
 
 describe("classify", () => {
-	const backend = (complete: Backend["complete"]): Backend => ({ name: "test", complete });
+	// `complete` is the difficulty call; `completeRaw` is the effort-request detector.
+	// Default the detector to "no"/"no" so existing single-call tests keep their shape.
+	const backend = (
+		complete: Backend["complete"],
+		completeRaw: Backend["completeRaw"] = async () => "no",
+	): Backend => ({ name: "test", complete, completeRaw });
 
 	it("parses the backend answer", async () => {
 		const result = await classify(backend(async () => "medium"), "do the thing", { timeoutMs: 1000 });
@@ -103,6 +157,48 @@ describe("classify", () => {
 		const result = await classify(backend(async () => "high"), "   ", { timeoutMs: 1000 });
 		expect(result.level).toBeUndefined();
 		expect(result.error).toBe("empty prompt");
+	});
+
+	describe("effort-request cascade", () => {
+		it("maps a detected \"more\" request and skips the \"less\" detector", async () => {
+			const raws: string[] = [];
+			const completeRaw: Backend["completeRaw"] = (text) => {
+				raws.push(text);
+				return Promise.resolve("yes");
+			};
+			const result = await classify(backend(async () => "low", completeRaw), "think hard. rename a", { timeoutMs: 1000 });
+			expect(result.level).toBe("low");
+			expect(result.request).toBe("more");
+			expect(raws).toHaveLength(1);
+			expect(raws[0]).toContain("think harder");
+		});
+
+		it("maps a detected \"less\" request when \"more\" is absent", async () => {
+			let calls = 0;
+			const completeRaw: Backend["completeRaw"] = () => {
+				calls++;
+				return Promise.resolve(calls === 1 ? "no" : "yes");
+			};
+			const result = await classify(backend(async () => "high", completeRaw), "don't overthink. refactor", { timeoutMs: 1000 });
+			expect(result.level).toBe("high");
+			expect(result.request).toBe("less");
+			expect(calls).toBe(2);
+		});
+
+		it("reports none when both detectors say no", async () => {
+			const completeRaw: Backend["completeRaw"] = () => Promise.resolve("no");
+			const result = await classify(backend(async () => "medium", completeRaw), "rename a", { timeoutMs: 1000 });
+			expect(result.level).toBe("medium");
+			expect(result.request).toBe("none");
+		});
+
+		it("keeps the difficulty rating when a detector times out", async () => {
+			const completeRaw: Backend["completeRaw"] = () => new Promise(() => {});
+			const result = await classify(backend(async () => "high", completeRaw), "x", { timeoutMs: 10 });
+			expect(result.level).toBe("high");
+			expect(result.request).toBe("none");
+			expect(result.error).toBeUndefined();
+		});
 	});
 });
 
@@ -191,8 +287,8 @@ describe("config", () => {
 		expect(config.classifier.mode).toBe("embedded");
 		expect(config.classifier.model).toBe("gemma3-1b");
 		expect(config.classifier.timeoutMs).toBe(2500);
-		expect(config.minLevel).toBe("minimal");
-		expect(config.maxLevel).toBe("high");
+		expect(config.minLevel).toBe("off");
+		expect(config.maxLevel).toBe("max");
 		expect(config.directLevel).toBe("low");
 		expect(config.downshiftContinuations).toBe(true);
 		expect(config.showStatus).toBe(true);

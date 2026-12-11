@@ -34,7 +34,9 @@ export interface ClassifierConfig {
 
 export interface Config {
 	classifier: ClassifierConfig;
+	/** Lower bound for routing; `off` (the default) means unbounded. */
 	minLevel: Level;
+	/** Upper bound for routing; `max` (the default) means unbounded. */
 	maxLevel: Level;
 	/** Level for requests outside the agent loop: compaction, extension calls. */
 	directLevel: Level;
@@ -62,8 +64,10 @@ export const DEFAULT_CONFIG: Config = {
 		models: DEFAULT_MODELS,
 		timeoutMs: 2500,
 	},
-	minLevel: "minimal",
-	maxLevel: "high",
+	// No bounds by default: the router moves freely over the whole `off … max` scale. Set
+	// `minLevel` / `maxLevel` in the config file to clamp every decision into a narrower range.
+	minLevel: "off",
+	maxLevel: "max",
 	directLevel: "low",
 	downshiftContinuations: true,
 	showStatus: true,
@@ -231,8 +235,8 @@ export function exampleConfig(): string {
 				timeoutMs: 2500,
 				models: DEFAULT_MODELS,
 			},
-			minLevel: "minimal",
-			maxLevel: "high",
+			minLevel: "off",
+			maxLevel: "max",
 			directLevel: "low",
 			downshiftContinuations: true,
 			showStatus: true,

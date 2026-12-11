@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { routeRequest, type RouteInput, type RouteSettings, type RouterState } from "../src/decide.ts";
 import type { ClassifyResult } from "../src/classifier.ts";
-import type { Difficulty, Level } from "../src/router.ts";
+import type { Difficulty, EffortRequest, Level } from "../src/router.ts";
 
 const settings: RouteSettings = {
 	minLevel: "minimal",
@@ -10,12 +10,17 @@ const settings: RouteSettings = {
 	downshiftContinuations: true,
 };
 
-const answer = (level: Difficulty): ClassifyResult => ({ level, ms: 12, raw: level });
+const answer = (level: Difficulty, request?: EffortRequest): ClassifyResult => ({
+	level,
+	ms: 12,
+	raw: level,
+	...(request ? { request } : {}),
+});
 
-function classifierReturning(level: Difficulty | undefined, calls: string[] = []) {
+function classifierReturning(level: Difficulty | undefined, calls: string[] = [], request?: EffortRequest) {
 	return async (prompt: string): Promise<ClassifyResult | undefined> => {
 		calls.push(prompt);
-		return level ? answer(level) : undefined;
+		return level ? answer(level, request) : undefined;
 	};
 }
 
@@ -29,7 +34,9 @@ async function route(
 	input: Partial<RouteInput> & Pick<RouteInput, "reason" | "messages">,
 	options: {
 		level?: Difficulty;
+		request?: EffortRequest;
 		settings?: Partial<RouteSettings>;
+		thinkingSupported?: boolean;
 		classify?: (prompt: string) => Promise<ClassifyResult | undefined>;
 	} = {},
 ) {
@@ -38,7 +45,8 @@ async function route(
 		{ selectedLevel: "medium", ...input },
 		{
 			settings: { ...settings, ...options.settings },
-			classify: options.classify ?? classifierReturning(options.level, calls),
+			...(options.thinkingSupported !== undefined ? { thinkingSupported: options.thinkingSupported } : {}),
+			classify: options.classify ?? classifierReturning(options.level, calls, options.request),
 		},
 	);
 }
@@ -90,6 +98,45 @@ describe("user requests", () => {
 			{ level: undefined, settings: { maxLevel: "high" } },
 		);
 		expect(decision.level).toBe("high");
+	});
+
+	it("lifts a \"more\" request into the high band", async () => {
+		const decision = await route({ reason: "user", messages: [user("think hard. rename a to b")] }, { level: "low", request: "more" });
+		expect(decision.level).toBe("high");
+		expect(decision.source).toBe("classifier");
+	});
+
+	it("lifts a hard task to xhigh on a \"more\" request when unbounded", async () => {
+		const decision = await route(
+			{ reason: "user", messages: [user("think deeply. refactor the router")] },
+			{ level: "high", request: "more", settings: { minLevel: "off", maxLevel: "max" } },
+		);
+		expect(decision.level).toBe("xhigh");
+	});
+
+	it("clamps the \"more\" band into the configured bounds", async () => {
+		const decision = await route(
+			{ reason: "user", messages: [user("think deeply. refactor the router")] },
+			{ level: "high", request: "more" },
+		);
+		// The fixture bounds end at `high`: xhigh is clamped down.
+		expect(decision.level).toBe("high");
+	});
+
+	it("lowers a hard task to medium on a \"less\" request", async () => {
+		const decision = await route({ reason: "user", messages: [user("no need to think, just fix it")] }, { level: "high", request: "less" });
+		expect(decision.level).toBe("medium");
+	});
+
+	it("keeps a soft task at low on a \"less\" request", async () => {
+		const decision = await route({ reason: "user", messages: [user("quick answer please")] }, { level: "low", request: "less" });
+		expect(decision.level).toBe("low");
+	});
+
+	it("ignores the request when the classifier gives no rating", async () => {
+		const decision = await route({ reason: "user", messages: [user("x")] }, { level: undefined, request: "more" });
+		expect(decision.level).toBe("medium");
+		expect(decision.source).toBe("fallback");
 	});
 });
 
@@ -157,6 +204,15 @@ describe("continuation requests", () => {
 		);
 		expect(decision.level).toBe("low");
 	});
+
+	it("steps down to off when unbounded", async () => {
+		const decision = await route(
+			{ reason: "continuation", messages: [user("x"), assistant(), toolResult("read")], previousLevel: "minimal" },
+			{ settings: { minLevel: "off" } },
+		);
+		expect(decision.level).toBe("off");
+		expect(decision.source).toBe("downshift");
+	});
 });
 
 describe("retry requests", () => {
@@ -209,6 +265,51 @@ describe("state", () => {
 		const state: RouterState = { turnLevel: "high", lastLevel: "high", requests: 4 };
 		const decision = await route({ reason: "continuation", messages: [user("x"), toolResult("read")], state, previousLevel: "high" });
 		expect(decision.state).toEqual({ turnLevel: "medium", lastLevel: "medium", requests: 5 });
+	});
+});
+
+describe("a target without thinking support", () => {
+	it("skips the classifier and routes off for a user request", async () => {
+		let classified = 0;
+		const decision = await route(
+			{
+				reason: "user",
+				messages: [user("think hard. rename a to b")],
+				state: { turnLevel: "high", lastLevel: "high", requests: 3 },
+			},
+			{
+				level: "low",
+				request: "more",
+				thinkingSupported: false,
+				classify: async () => {
+					classified++;
+					return undefined;
+				},
+			},
+		);
+		expect(decision.level).toBe("off");
+		expect(decision.source).toBe("no-thinking");
+		expect(classified).toBe(0);
+		expect(decision.state.requests).toBe(4);
+	});
+
+	it("routes continuations and retries to off as well", async () => {
+		const cont = await route(
+			{ reason: "continuation", messages: [user("x"), toolResult("read")], previousLevel: "high" },
+			{ thinkingSupported: false },
+		);
+		expect(cont.level).toBe("off");
+		expect(cont.source).toBe("no-thinking");
+		const retry = await route({ reason: "retry", messages: [user("x")], failedLevel: "high" }, { thinkingSupported: false });
+		expect(retry.level).toBe("off");
+		expect(retry.source).toBe("no-thinking");
+	});
+
+	it("leaves the turn state untouched for direct requests", async () => {
+		const state: RouterState = { turnLevel: "high", lastLevel: "high", requests: 2 };
+		const decision = await route({ reason: "direct", messages: [], state }, { thinkingSupported: false });
+		expect(decision.level).toBe("off");
+		expect(decision.state).toEqual(state);
 	});
 });
 

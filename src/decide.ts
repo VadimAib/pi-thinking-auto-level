@@ -11,6 +11,7 @@ import {
 	clampLevel,
 	continuationLevel,
 	lastUserText,
+	resolveEffortLevel,
 	toolResultsSinceLastUser,
 	type Level,
 	type ToolOutcome,
@@ -51,7 +52,7 @@ export interface RouteDecision {
 	level: Level;
 	state: RouterState;
 	/** Why this level was chosen, for `/thinking-auto-level`. */
-	source: "classifier" | "downshift" | "held" | "retry" | "direct" | "fallback";
+	source: "classifier" | "downshift" | "held" | "retry" | "direct" | "fallback" | "no-thinking";
 	/** Classifier answer and timing, when the classifier ran. */
 	classification?: ClassifyResult;
 	/** Tool results the decision looked at, for continuation requests. */
@@ -65,6 +66,12 @@ export interface RouteOptions {
 	settings: RouteSettings;
 	classify: Classifier;
 	signal?: AbortSignal;
+	/**
+	 * Whether the routing target can think at all. When `false` the classifier is never
+	 * called — its verdict could not move a level that is always `off` — and every request
+	 * routes to `off` without paying for it.
+	 */
+	thinkingSupported?: boolean;
 }
 
 function initialState(level: Level): RouterState {
@@ -81,6 +88,13 @@ export async function routeRequest(input: RouteInput, options: RouteOptions): Pr
 	const clamp = (level: Level) => clampLevel(level, settings.minLevel, settings.maxLevel, input.selectedLevel);
 	const fallbackLevel = clamp(input.selectedLevel);
 	const state = input.state ?? initialState(fallbackLevel);
+
+	// A target without thinking support only ever dispatches `off`. The classifier's verdict
+	// cannot change that, so skip it (and its latency) and never clamp `off` into the bounds.
+	if (options.thinkingSupported === false) {
+		if (input.reason === "direct") return { level: "off", state, source: "no-thinking" };
+		return { level: "off", state: nextState(state, "off"), source: "no-thinking" };
+	}
 
 	try {
 		switch (input.reason) {
@@ -103,7 +117,8 @@ export async function routeRequest(input: RouteInput, options: RouteOptions): Pr
 				const prompt = lastUserText(input.messages);
 				const classification = await options.classify(prompt, options.signal).catch(() => undefined);
 				if (classification?.level) {
-					const level = clamp(classification.level);
+					// A detected effort request refines the difficulty rating into its band.
+					const level = clamp(resolveEffortLevel(classification.level, classification.request ?? "none"));
 					return { level, state: nextState(state, level), source: "classifier", classification };
 				}
 				// Classifier unavailable: keep the level the user selected.

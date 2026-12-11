@@ -5,9 +5,12 @@ import {
 	continuationLevel,
 	lastUserText,
 	LEVELS,
+	resolveEffortLevel,
 	snapToSupported,
 	stepLevel,
 	toolResultsSinceLastUser,
+	type Difficulty,
+	type EffortRequest,
 	type Level,
 	type ToolOutcome,
 } from "../src/router.ts";
@@ -17,6 +20,35 @@ const tool = (toolName: string, isError = false): ToolOutcome => ({ toolName, is
 describe("level ordering", () => {
 	it("orders levels weakest first", () => {
 		expect(LEVELS).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+	});
+});
+
+describe("resolveEffortLevel", () => {
+	it("keeps the difficulty when there is no request", () => {
+		for (const level of ["minimal", "low", "medium", "high", "xhigh"] as Difficulty[]) {
+			expect(resolveEffortLevel(level, "none")).toBe(level);
+		}
+		expect(resolveEffortLevel("medium")).toBe("medium");
+	});
+
+	it("lifts a \"more\" request into the high…xhigh band", () => {
+		expect(resolveEffortLevel("minimal", "more")).toBe("high");
+		expect(resolveEffortLevel("low", "more")).toBe("high");
+		expect(resolveEffortLevel("medium", "more")).toBe("high");
+		expect(resolveEffortLevel("high", "more")).toBe("xhigh");
+		expect(resolveEffortLevel("xhigh", "more")).toBe("xhigh");
+	});
+
+	it("lowers a \"less\" request into the low…medium band", () => {
+		expect(resolveEffortLevel("minimal", "less")).toBe("off");
+		expect(resolveEffortLevel("low", "less")).toBe("low");
+		expect(resolveEffortLevel("medium", "less")).toBe("medium");
+		expect(resolveEffortLevel("high", "less")).toBe("medium");
+		expect(resolveEffortLevel("xhigh", "less")).toBe("medium");
+	});
+
+	it("treats an unknown request as none", () => {
+		expect(resolveEffortLevel("medium", "maybe" as EffortRequest)).toBe("medium");
 	});
 });
 

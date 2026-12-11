@@ -205,6 +205,9 @@ export default function (pi: ExtensionAPI) {
 					},
 					{
 						settings: runtime.config,
+						// The target can think or it cannot: when it cannot, skip the classifier
+						// entirely and dispatch `off` at no classification cost.
+						thinkingSupported: model.reasoning,
 						classify: async (prompt, signal) => {
 							const result = await classify(backend(), prompt, {
 								timeoutMs: runtime.config.classifier.timeoutMs,
@@ -253,7 +256,9 @@ export default function (pi: ExtensionAPI) {
 				});
 				const lines = [
 					`backend: ${runtime.backend?.name ?? "?"}`,
-					result.level ? `answer: ${result.level} (${result.ms} ms)` : `failed: ${result.error ?? "no answer"} (${result.ms} ms)`,
+					result.level
+					? `answer: ${result.level} (${result.ms} ms)${result.request && result.request !== "none" ? `, request: ${result.request}` : ""}`
+					: `failed: ${result.error ?? "no answer"} (${result.ms} ms)`,
 				];
 				ctx.ui.notify(lines.join("\n"), result.level ? "info" : "error");
 				return;
@@ -327,7 +332,9 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		ctx.ui.notify(
-			`pi-thinking-auto-level: routing to ${chosen.provider}/${chosen.id} with per-request levels.`,
+			chosen.reasoning
+				? `pi-thinking-auto-level: routing to ${chosen.provider}/${chosen.id} with per-request levels.`
+				: `pi-thinking-auto-level: routing to ${chosen.provider}/${chosen.id}; it has no thinking levels, so every request dispatches at off and the classifier stays idle.`,
 			"info",
 		);
 	});

@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 function stubLlama() {
-	const calls = { loadModel: 0, createContext: 0, sessions: 0, prompts: [] as string[], disposed: 0 };
+	const calls = { loadModel: 0, createContext: 0, sessions: 0, prompts: [] as string[], resets: 0, disposed: 0 };
 	const llama: LlamaLike = {
 		async loadModel() {
 			calls.loadModel++;
@@ -49,6 +49,9 @@ function stubLlama() {
 					calls.prompts.push(text);
 					return "medium";
 				},
+				resetChatHistory() {
+					calls.resets++;
+				},
 				dispose: () => {},
 			};
 		},
@@ -57,6 +60,19 @@ function stubLlama() {
 }
 
 describe("EmbeddedBackend", () => {
+	it("resets the chat history before every classification", async () => {
+		const { llama, sessions, calls } = stubLlama();
+		const backend = new EmbeddedBackend({ modelsDir, spec, loadLlama: async () => llama, sessions });
+		await backend.complete("first");
+		await backend.complete("second");
+		expect(calls.resets).toBe(2);
+		expect(calls.prompts).toHaveLength(2);
+		// Each prompt is built from its own task only: no accumulated history.
+		expect(calls.prompts[0]).toContain("first");
+		expect(calls.prompts[0]).not.toContain("second");
+		await backend.dispose();
+	});
+
 	it("loads the model once and reuses the session", async () => {
 		const { llama, sessions, calls } = stubLlama();
 		const backend = new EmbeddedBackend({ modelsDir, spec, loadLlama: async () => llama, sessions });

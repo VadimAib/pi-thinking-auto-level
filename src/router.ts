@@ -9,10 +9,38 @@ export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"
 
 export type Level = (typeof LEVELS)[number];
 
-/** Levels the classifier can answer with. `off` is never a classifier answer. */
-export type Difficulty = "minimal" | "low" | "medium" | "high";
+/**
+ * Levels the classifier can answer with. `off` and `max` are never classifier answers; `xhigh`
+ * is reserved for explicit user requests to think harder, never a plain difficulty rating.
+ */
+export type Difficulty = "minimal" | "low" | "medium" | "high" | "xhigh";
 
-export const DIFFICULTIES: readonly Difficulty[] = ["minimal", "low", "medium", "high"];
+export const DIFFICULTIES: readonly Difficulty[] = ["minimal", "low", "medium", "high", "xhigh"];
+
+/** The kind of thinking-effort request a user makes explicitly, as detected by the classifier. */
+export type EffortRequest = "more" | "less" | "none";
+
+/**
+ * Map a difficulty rating plus a detected effort request to the level for this request.
+ * `more` lifts the level into the high … xhigh band (xhigh when the task itself rates
+ * high); `less` lowers it into the low … medium band (medium when the task is at least
+ * medium), and an explicit "don't think" on a trivial task turns thinking fully off.
+ * The mapping is deterministic; the model only detects the request and rates the
+ * difficulty.
+ */
+export function resolveEffortLevel(difficulty: Difficulty, request: EffortRequest = "none"): Level {
+	switch (request) {
+		case "more":
+			return difficulty === "high" || difficulty === "xhigh" ? "xhigh" : "high";
+		case "less":
+			// An explicit "don't think" on a trivial task turns thinking fully off;
+			// otherwise the floor stays at `low` so a reasoning model keeps a sliver.
+			if (difficulty === "minimal") return "off";
+			return difficulty === "high" || difficulty === "xhigh" || difficulty === "medium" ? "medium" : "low";
+		default:
+			return difficulty;
+	}
+}
 
 /** Tools that only read state. A successful call means the turn is still gathering context. */
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
