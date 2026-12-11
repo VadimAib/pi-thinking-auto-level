@@ -40,6 +40,11 @@ export interface Config {
 	maxLevel: Level;
 	/** Level for requests outside the agent loop: compaction, extension calls. */
 	directLevel: Level;
+	/**
+	 * Level used when the classifier is unavailable (model missing, timeout, unparsable answer).
+	 * The virtual model advertises no thinking levels of its own, so this is the only fallback.
+	 */
+	fallbackLevel: Level;
 	/** Step down after read-only tool results. */
 	downshiftContinuations: boolean;
 	/** Show the last routing decision in the footer. */
@@ -69,6 +74,7 @@ export const DEFAULT_CONFIG: Config = {
 	minLevel: "off",
 	maxLevel: "max",
 	directLevel: "low",
+	fallbackLevel: "medium",
 	downshiftContinuations: true,
 	showStatus: true,
 	autoActivate: true,
@@ -176,6 +182,7 @@ export function normalizeConfig(raw: unknown, env: NodeJS.ProcessEnv = process.e
 		minLevel: low,
 		maxLevel: high,
 		directLevel: clampLevel(root.directLevel, low, high, DEFAULT_CONFIG.directLevel),
+		fallbackLevel: clampLevel(root.fallbackLevel, low, high, DEFAULT_CONFIG.fallbackLevel),
 		downshiftContinuations: asBoolean(root.downshiftContinuations, DEFAULT_CONFIG.downshiftContinuations),
 		showStatus: asBoolean(root.showStatus, DEFAULT_CONFIG.showStatus),
 		autoActivate: asBoolean(root.autoActivate, DEFAULT_CONFIG.autoActivate),
@@ -238,6 +245,7 @@ export function exampleConfig(): string {
 			minLevel: "off",
 			maxLevel: "max",
 			directLevel: "low",
+			fallbackLevel: "medium",
 			downshiftContinuations: true,
 			showStatus: true,
 			autoActivate: true,

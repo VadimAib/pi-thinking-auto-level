@@ -26,6 +26,11 @@ step that does.
 
 The model never changes, only the thinking level, so the prompt cache survives.
 
+The virtual model `auto/effort` deliberately advertises **no** thinking levels of its own: the
+level is decided per request, so a "selected" level would be a lie. That is why pi's footer shows
+one level, after the arrow — the one the router dispatched. When the classifier gives no answer,
+the router uses `fallbackLevel` from the config (default `medium`).
+
 ## How it compares
 
 | Solution | Approach | Per request | Multilingual | Local |
@@ -115,6 +120,7 @@ Missing or invalid files fall back to the defaults below.
   "minLevel": "off",
   "maxLevel": "max",
   "directLevel": "low",
+  "fallbackLevel": "medium",
   "downshiftContinuations": true,
   "showStatus": true,
   "followModelSwitch": true
@@ -129,6 +135,7 @@ Missing or invalid files fall back to the defaults below.
 | `classifier.gpuLayers` | layers to offload; defaults to `"auto"` |
 | `minLevel` / `maxLevel` | optional bounds; default is unbounded (`off … max`). Set both to clamp every decision into a narrower range |
 | `directLevel` | level for compaction and extension calls |
+| `fallbackLevel` | level used when the classifier gives no answer (default `medium`) |
 | `downshiftContinuations` | step down after read-only tool results |
 | `showStatus` | show the last decision in the footer |
 | `autoActivate` | write `defaultProvider`/`defaultModel` when no default is set (default `true`) |
@@ -137,9 +144,14 @@ Missing or invalid files fall back to the defaults below.
 ### Troubleshooting
 
 **The thinking level never changes.** The extension only routes requests addressed to the virtual
-model `auto/effort`. Check the footer: it should read `think <level> → <model>`. If it does not,
-the session is on a physical model and `followModelSwitch` is off — pick **Auto (thinking level)**
-in `/model`, or restart pi so the written default applies.
+model `auto/effort`. Check the footer: it should read `(auto) effort → <model> • <level>`. If it
+does not, the session is on a physical model and `followModelSwitch` is off — pick **Auto (thinking
+level)** in `/model`, or restart pi so the written default applies.
+
+**The footer shows two levels.** It should not: the virtual model advertises no thinking levels of
+its own, so pi prints only the level the router dispatched, after the arrow. If you see
+`effort • medium → <model> • medium`, an older version is loaded — update the package and restart.
+The extension's own status line is the detailed one: `think <level> (<difficulty> <ms> ms) → <model>`.
 
 **Picking a model in `/model` bounces back to Auto.** That is `followModelSwitch` working: the
 chosen model becomes the routing target and the session returns to the virtual model, so

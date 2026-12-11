@@ -65,3 +65,22 @@ describe("followModelSwitch", () => {
 		expect(normalizeConfig({ followModelSwitch: "no" }, {}).followModelSwitch).toBe(true);
 	});
 });
+
+describe("fallbackLevel", () => {
+	it("defaults to medium", () => {
+		expect(normalizeConfig({}, {}).fallbackLevel).toBe("medium");
+	});
+
+	it("reads a configured level", () => {
+		expect(normalizeConfig({ fallbackLevel: "high" }, {}).fallbackLevel).toBe("high");
+	});
+
+	it("clamps into the bounds", () => {
+		const config = normalizeConfig({ minLevel: "low", maxLevel: "medium", fallbackLevel: "max" }, {});
+		expect(config.fallbackLevel).toBe("medium");
+	});
+
+	it("ignores an unknown level", () => {
+		expect(normalizeConfig({ fallbackLevel: "turbo" }, {}).fallbackLevel).toBe("medium");
+	});
+});

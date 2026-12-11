@@ -36,6 +36,7 @@ async function route(
 		level?: Difficulty;
 		request?: EffortRequest;
 		settings?: Partial<RouteSettings>;
+		fallbackLevel?: Level;
 		thinkingSupported?: boolean;
 		classify?: (prompt: string) => Promise<ClassifyResult | undefined>;
 	} = {},
@@ -45,6 +46,7 @@ async function route(
 		{ selectedLevel: "medium", ...input },
 		{
 			settings: { ...settings, ...options.settings },
+			...(options.fallbackLevel !== undefined ? { fallbackLevel: options.fallbackLevel } : {}),
 			...(options.thinkingSupported !== undefined ? { thinkingSupported: options.thinkingSupported } : {}),
 			classify: options.classify ?? classifierReturning(options.level, calls, options.request),
 		},
@@ -98,6 +100,25 @@ describe("user requests", () => {
 			{ level: undefined, settings: { maxLevel: "high" } },
 		);
 		expect(decision.level).toBe("high");
+	});
+
+	it("prefers the configured fallback over the level pi reports as selected", async () => {
+		// The virtual model advertises no levels, so pi reports `off` as selected; the config
+		// fallback is what the router must use when the classifier gives no answer.
+		const decision = await route(
+			{ reason: "user", messages: [user("x")], selectedLevel: "off" },
+			{ level: undefined, fallbackLevel: "high" },
+		);
+		expect(decision.level).toBe("high");
+		expect(decision.source).toBe("fallback");
+	});
+
+	it("clamps the configured fallback into the bounds", async () => {
+		const decision = await route(
+			{ reason: "user", messages: [user("x")], selectedLevel: "off" },
+			{ level: undefined, fallbackLevel: "max", settings: { maxLevel: "medium" } },
+		);
+		expect(decision.level).toBe("medium");
 	});
 
 	it("lifts a \"more\" request into the high band", async () => {

@@ -73,7 +73,14 @@ function ensureDefaultModel(enabled: boolean): "written" | "present" | "skipped"
 	}
 }
 
-/** Levels offered on the virtual model. `off` is not offered: routing is about thinking effort. */
+/**
+ * Levels the router can dispatch, weakest first. Used to work out what a physical model supports.
+ *
+ * The virtual model itself advertises **no** levels (`thinkingLevels: ["off"]`), so pi's footer
+ * shows one level — the one the router dispatched — instead of a meaningless "selected" level
+ * next to it. The level pi reports as selected is therefore always `off`; `fallbackLevel` in the
+ * config is what the router uses when the classifier gives no answer.
+ */
 const SELECTABLE_LEVELS: readonly Level[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Whether a catalog entry is a real model rather than a virtual one. */
@@ -181,9 +188,13 @@ export default function (pi: ExtensionAPI) {
 		provider: PROVIDER,
 		id: MODEL_ID,
 		name: "Auto (thinking level)",
-		thinkingLevels: SELECTABLE_LEVELS,
+		// No levels of its own: the router picks one per request, and pi's footer then shows only
+		// the level that was actually dispatched (see SELECTABLE_LEVELS).
+		thinkingLevels: ["off"],
 		async route(request, ctx): Promise<ModelRoute<RouterState>> {
 			const model = pickModel(request, ctx);
+			// Always `off` in practice (the virtual model has no levels); `fallbackLevel` is the real
+			// fallback, and `selectedLevel` only matters for callers that do not pass one.
 			const selected = isLevel(request.thinkingLevel) ? request.thinkingLevel : "medium";
 			if (!model) {
 				// Nothing to route to: let pi report the missing model with the selected level.
@@ -205,6 +216,7 @@ export default function (pi: ExtensionAPI) {
 					},
 					{
 						settings: runtime.config,
+						fallbackLevel: runtime.config.fallbackLevel,
 						// The target can think or it cannot: when it cannot, skip the classifier
 						// entirely and dispatch `off` at no classification cost.
 						thinkingSupported: model.reasoning,

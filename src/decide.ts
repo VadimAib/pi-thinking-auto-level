@@ -67,6 +67,11 @@ export interface RouteOptions {
 	classify: Classifier;
 	signal?: AbortSignal;
 	/**
+	 * Level to use when the classifier gives no answer. The virtual model advertises no thinking
+	 * levels, so the level pi reports as "selected" is not a meaningful fallback.
+	 */
+	fallbackLevel?: Level;
+	/**
 	 * Whether the routing target can think at all. When `false` the classifier is never
 	 * called — its verdict could not move a level that is always `off` — and every request
 	 * routes to `off` without paying for it.
@@ -85,8 +90,11 @@ function nextState(state: RouterState, level: Level): RouterState {
 /** Decide the thinking level for one request. Never throws. */
 export async function routeRequest(input: RouteInput, options: RouteOptions): Promise<RouteDecision> {
 	const { settings } = options;
-	const clamp = (level: Level) => clampLevel(level, settings.minLevel, settings.maxLevel, input.selectedLevel);
-	const fallbackLevel = clamp(input.selectedLevel);
+	// The anchor is the configured fallback, not the level pi shows as selected: the virtual model
+	// has no levels of its own, so its "selected" level is always `off`.
+	const anchor = options.fallbackLevel ?? input.selectedLevel;
+	const clamp = (level: Level) => clampLevel(level, settings.minLevel, settings.maxLevel, anchor);
+	const fallbackLevel = clamp(anchor);
 	const state = input.state ?? initialState(fallbackLevel);
 
 	// A target without thinking support only ever dispatches `off`. The classifier's verdict
