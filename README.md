@@ -1,13 +1,14 @@
-# Automatic thinking-level selection for Pi — per request, not per prompt.
+# pi-thinking-auto-level
+
+Per-request thinking-level routing for Pi, powered by a local model.
 
 Pi picks a thinking level once per prompt. This extension picks one **before every request** the
-agent makes: the first request after your message, each follow-up after tool results, and retries.
-The decision comes from a small local model, so there are no API keys, no rate limits, and no
-network round trips.
+agent makes — the first request after your message, each follow-up after tool results, and retries
+— using a small model that runs inside the pi process. No API keys, no rate limits, no network
+round trips.
 
 ```bash
 pi install npm:pi-thinking-auto-level
-pi --model auto/effort
 ```
 
 ## Why per request
@@ -17,30 +18,37 @@ follows `read src/router.ts` only needs to read a file, and the one after `edit`
 going. A level fixed at the start of the turn pays for reasoning you do not need, or starves the
 step that does.
 
-| | Level chosen | What happens |
-|---|---|---|
-| `user` | local classifier | the prompt is rated for difficulty, an explicit "think harder" / "think less" request is detected, and the two are combined into a level |
-| `continuation` | rules | read-only tool results step down one level, edits and failures hold |
-| `retry` | previous attempt | the retry keeps the level that failed |
-| `direct` | config | compaction and extension calls use `directLevel` |
-
 The model never changes, only the thinking level, so the prompt cache survives.
 
-The virtual model `auto/effort` deliberately advertises **no** thinking levels of its own: the
-level is decided per request, so a "selected" level would be a lie. That is why pi's footer shows
-one level, after the arrow — the one the router dispatched. When the classifier gives no answer,
-the router uses `fallbackLevel` from the config (default `medium`).
+## What it does
 
-## How it compares
+The extension registers a virtual model, **Auto (thinking level)** (`auto/effort`). Every request
+addressed to it is routed to a real model with a level chosen for that request:
 
-| Solution | Approach | Per request | Multilingual | Local |
-|---|---|---|---|---|
-| `@narumitw/pi-auto-thinking` | regex, once per turn | ❌ | ❌ | ❌ |
-| `pi-auto-thinking` (aesisify) | LLM over an API | ❌ | ✅ | ❌ |
-| `pi-adaptive-thinking` | the model calls a tool itself | ❌ | — | ❌ |
-| `pi-effort` | min/max aliases | ❌ | — | ❌ |
-| `@reasoning-router/pi` | virtual model + paid Jev | ✅ | ✅ | ❌ |
-| **pi-thinking-auto-level** | **virtual model + local model** | ✅ | ✅ | ✅ |
+| Request | Level comes from | Result |
+|---|---|---|
+| `user` | the local classifier | the prompt is rated for difficulty, an explicit "think harder" / "think less" request is detected, and the two are combined into a level |
+| `continuation` | rules | read-only tool results step down one level; edits, failures and unknown tools hold |
+| `retry` | the failed attempt | the retry keeps the level that failed |
+| `direct` | config | compaction and extension calls use `directLevel` |
+
+The level is then snapped to what the target model actually supports: a model without `minimal`
+gets `low`, a model without `xhigh` gets `high`, and a model with no thinking at all gets `off`
+(see [Levels](#levels)).
+
+The virtual model deliberately advertises **no** thinking levels of its own — the level is decided
+per request, so a "selected" level would be a lie. Pi's footer therefore shows one level, after the
+arrow: the one the router dispatched.
+
+```
+(auto) effort → anthropic/claude-sonnet-4-5 • medium
+```
+
+The extension's own status line carries the detail:
+
+```
+think medium (low 812 ms) → claude-sonnet-4-5
+```
 
 ## Install
 
@@ -48,10 +56,10 @@ the router uses `fallbackLevel` from the config (default `medium`).
 pi install npm:pi-thinking-auto-level
 ```
 
-That is all. On the first session the extension points new sessions at the virtual model by writing
+On the first session the extension points new sessions at the virtual model by writing
 `defaultProvider` / `defaultModel` into `settings.json` — **only if `defaultModel` is not already
 set**. An existing choice is never overwritten, and `pi --model <anything>` still wins over the
-default.
+default. A `settings.json` that does not parse is left untouched.
 
 Restart pi (or pick **Auto (thinking level)** in `/model`) to activate the current session. Set
 `"autoActivate": false` in the extension config to keep model selection fully manual.
@@ -72,26 +80,77 @@ refers to the install scripts of `node-llama-cpp`, which downloads its prebuilt 
 package dependencies itself, and the classifier works with the default settings; approving the
 scripts with `npm install-scripts approve node-llama-cpp` only silences the warning.
 
-## Benchmark
+## How a level is chosen
 
-A 20-prompt set spanning two languages, reference answers from `deepseek-v4.1-flash`. Measured on a
-GTX 1050 Ti 4 GB through node-llama-cpp (Vulkan, 27 layers on the GPU).
+For a `user` request the classifier does two small jobs, and the code does the rest.
 
-| Model | Size | Exact | Within ±1 | Median | p90 |
-|---|---|---|---|---|---|
-| **Gemma-3-1B** | 769 MB | **65%** | **100%** | **~200 ms** | 2.7 s |
-| Phi-4-mini | 2376 MB | 65% | 70% | 1394 ms | 3276 ms |
-| Qwen3-0.6B | 378 MB | 55% | 95% | 164 ms | 248 ms |
-| Qwen3-1.7B | 1056 MB | 30% | 95% | 475 ms | 943 ms |
-| Gemma-3-270M | 241 MB | 30% | 65% | 56 ms | 70 ms |
+**1. Difficulty.** The prompt is rated on a clean four-word scale:
 
-- **Gemma-3-1B** is the default: best accuracy, and every miss is off by exactly one level.
-- **Qwen3-1.7B** rates almost everything `medium` — not recommended.
-- **Phi-4-mini** ignores the instruction (it explains instead of answering) and refuses some prompts.
+| Rating | Meaning |
+|---|---|
+| `minimal` | trivial, self-contained, needs almost no reasoning |
+| `low` | rename, typo, one-line edit, simple factual question |
+| `medium` | small self-contained feature, single-spot bugfix, explaining one piece of code |
+| `high` | spans multiple files, real debugging, design decision, multi-part refactor |
 
-The classifier prompt is a single user turn ending in `Answer:`. Gemma-3-1B ignores a system turn
-here and starts answering the task instead of classifying it; putting the instructions in the user
-turn fixed that and cut the median latency from ~2.7 s to ~200 ms.
+**2. Effort request.** Two one-word yes/no detectors ask, with a few worked examples, whether the
+user explicitly asked to think harder or to think less. The examples are multilingual on purpose and
+the question says "in any language", so synonyms and other languages generalize without any phrase
+list in code. A task that merely sounds difficult is not a request.
+
+**3. The band.** `resolveEffortLevel()` is deterministic:
+
+| Difficulty | no request | "think harder" | "think less" |
+|---|---|---|---|
+| `minimal` | `minimal` | `high` | `off` |
+| `low` | `low` | `high` | `low` |
+| `medium` | `medium` | `high` | `medium` |
+| `high` | `high` | `xhigh` | `medium` |
+| `xhigh` | `xhigh` | `xhigh` | `medium` |
+
+So a trivial task plus "please think really hard" routes to `high`, while the same trivial task with
+no instruction routes to `low`. "Don't overthink it" on a trivial task turns thinking off. The model
+only rates and detects; the combination is exact.
+
+A limitation, measured: the 1B detector is approximate. On a 32-row battery (16 "harder" phrasings
+across EN/RU/DE/FR/ES, 13 plain tasks with no instruction, 3 "less" phrasings) it reached the right
+band on 14/16 request rows, with no false positive on any plain task. The misses are soft paraphrases
+("reason deeply", "don't rush"); strong phrasings ("think hard", «хорошо подумай», «не торопись»,
+"Denk gut nach", …) are detected, including on trivial questions where the task itself gives no hint.
+
+### Continuations
+
+Tool results that arrived after the last user message decide the next request:
+
+| Tool results | Level |
+|---|---|
+| `read`, `ls`, `grep`, `find`, `glob`, `web_search`, `web_fetch` | one step down, not below `minLevel` |
+| `edit`, `write`, `bash`, `patch` | hold |
+| any failed tool (`isError`) | hold |
+| anything else, or no results | hold |
+
+With the default unbounded range a long read-only streak can reach `off` — thinking off for that
+request. Set `minLevel` to keep a floor.
+
+### Levels
+
+`off` → `minimal` → `low` → `medium` → `high` → `xhigh` → `max`, weakest first.
+
+- `off` and `max` are never a classifier answer.
+- `xhigh` is only reachable through an explicit "think harder" on a task that already rates `high`.
+- The router moves freely over the whole scale by default; `minLevel` / `maxLevel` clamp it.
+- The chosen level is snapped to the target model's supported levels, so a model that cannot do
+  `minimal` gets `low` rather than an error.
+
+### When the classifier is unavailable
+
+`route()` never throws. A classifier timeout, a broken config, a missing model file or an unparsable
+answer falls back to `fallbackLevel` (default `medium`). A failed effort detector is simply ignored:
+the difficulty rating still stands.
+
+If the routing target has no thinking support at all, the classifier is skipped entirely — its
+verdict could not move a level that is always `off` — and every request dispatches `off` at no
+classification cost.
 
 ## Configuration
 
@@ -123,6 +182,7 @@ Missing or invalid files fall back to the defaults below.
   "fallbackLevel": "medium",
   "downshiftContinuations": true,
   "showStatus": true,
+  "autoActivate": true,
   "followModelSwitch": true
 }
 ```
@@ -130,39 +190,19 @@ Missing or invalid files fall back to the defaults below.
 | Key | Meaning |
 |---|---|
 | `classifier.mode` | `embedded` (node-llama-cpp in-process) or `http` (OpenAI-compatible endpoint) |
-| `classifier.model` | key into `classifier.models` |
-| `classifier.timeoutMs` | give up and fall back after this long |
+| `classifier.model` | key into `classifier.models`; an unknown key falls back to `gemma3-1b` |
+| `classifier.timeoutMs` | per-call deadline; a full classification makes up to three calls |
 | `classifier.gpuLayers` | layers to offload; defaults to `"auto"` |
-| `minLevel` / `maxLevel` | optional bounds; default is unbounded (`off … max`). Set both to clamp every decision into a narrower range |
+| `minLevel` / `maxLevel` | bounds for every decision; default is unbounded (`off … max`). Swapped values are put back in order |
 | `directLevel` | level for compaction and extension calls |
-| `fallbackLevel` | level used when the classifier gives no answer (default `medium`) |
+| `fallbackLevel` | level used when the classifier gives no answer |
 | `downshiftContinuations` | step down after read-only tool results |
-| `showStatus` | show the last decision in the footer |
-| `autoActivate` | write `defaultProvider`/`defaultModel` when no default is set (default `true`) |
-| `followModelSwitch` | treat a physical model picked in `/model` as the routing target and return to the virtual model (default `true`) |
+| `showStatus` | show the last decision in the status line |
+| `autoActivate` | write `defaultProvider`/`defaultModel` when no default is set |
+| `followModelSwitch` | treat a real model picked in `/model` as the routing target and return to the virtual model |
 
-### Troubleshooting
-
-**The thinking level never changes.** The extension only routes requests addressed to the virtual
-model `auto/effort`. Check the footer: it should read `(auto) effort → <model> • <level>`. If it
-does not, the session is on a physical model and `followModelSwitch` is off — pick **Auto (thinking
-level)** in `/model`, or restart pi so the written default applies.
-
-**The footer shows two levels.** It should not: the virtual model advertises no thinking levels of
-its own, so pi prints only the level the router dispatched, after the arrow. If you see
-`effort • medium → <model> • medium`, an older version is loaded — update the package and restart.
-The extension's own status line is the detailed one: `think <level> (<difficulty> <ms> ms) → <model>`.
-
-**Picking a model in `/model` bounces back to Auto.** That is `followModelSwitch` working: the
-chosen model becomes the routing target and the session returns to the virtual model, so
-per-request levels keep running. The footer shows the target. Set `"followModelSwitch": false`
-to keep the model picker authoritative — the extension then goes quiet until you pick Auto again.
-
-**`defaultModel` was not written.** The extension only writes it when `defaultModel` is absent and
-`settings.json` parses. If you already have a `defaultModel`, it is left alone by design.
-
-**The classifier is slow on the first request.** The model is loaded once per process (~13 s on a
-cold start, ~250 ms per classification afterwards).
+`directLevel` and `fallbackLevel` are clamped into `minLevel … maxLevel`; unknown levels and
+non-boolean or non-positive values fall back to the defaults.
 
 ### Add your own model
 
@@ -179,6 +219,9 @@ template: `gemma3`, `qwen3`, `phi4`, or `chatml`.
   }
 }
 ```
+
+The file is downloaded from Hugging Face on first use into the agent directory. `sizeMb` is only
+used for the progress message.
 
 ### Use an HTTP endpoint
 
@@ -200,22 +243,15 @@ downloaded in this mode.
 
 | Key | Meaning |
 |---|---|
-| `mode` | `embedded` (local GGUF) or `http` |
 | `baseUrl` | OpenAI-compatible base URL; `/chat/completions` is appended. Default `http://127.0.0.1:11434/v1` |
-| `httpModel` | Model name the endpoint knows. Defaults to `classifier.model` |
-| `apiKey` | Bearer token. Supports `$VAR` / `${VAR}` expansion from the environment |
-| `params` | Extra request-body fields, merged last (e.g. `temperature`, `top_p`) |
-| `timeoutMs` | Per-call deadline; a full classification makes up to three calls |
+| `httpModel` | model name the endpoint knows; defaults to `classifier.model` |
+| `apiKey` | bearer token |
+| `params` | extra request-body fields, merged last |
 
-`baseUrl` and `apiKey` both expand `$VAR` / `${VAR}` from the environment, so secrets can stay out
-of the config file. An unset variable is reported by `/auto-thinking status` instead of being sent
-literally.
+`baseUrl` and `apiKey` expand `$VAR` / `${VAR}` from the environment, so secrets can stay out of the
+config file. An unset variable is reported by `/thinking-auto-level` instead of being sent literally.
 
-For each classification the extension sends up to three one-word questions: the difficulty rating
-(`minimal`, `low`, `medium`, or `high`), and two yes/no effort-request detectors. Anything else
-counts as a failed question: an unparsable difficulty rating falls back to the selected level,
-a failed detector is simply ignored. Requests use `stream: false`, `max_tokens: 8`, and
-`temperature: 0`.
+Requests use `stream: false`, `max_tokens: 8`, and `temperature: 0` (overridable through `params`).
 
 ## Commands
 
@@ -225,83 +261,34 @@ a failed detector is simply ignored. Requests use `stream: false`, `max_tokens: 
 | `/thinking-auto-level reload` | re-read the config file |
 | `/thinking-auto-level probe` | run the classifier on a sample prompt and report the answer and latency |
 
-## How it works
+## Troubleshooting
 
-```
-selected: auto/effort:medium
-        │
-        ├─ user        → classifier("Rename the variable a to count") → low
-        ├─ continuation → read  → step down → minimal
-        ├─ continuation → edit  → hold      → minimal
-        └─ retry        → keep the failed level
-        │
-dispatched: <physical model>:<level>
-```
+**The thinking level never changes.** The extension only routes requests addressed to the virtual
+model `auto/effort`. Check the footer: it should read `(auto) effort → <model> • <level>`. If it does
+not, the session is on a real model and `followModelSwitch` is off — pick **Auto (thinking level)**
+in `/model`, or restart pi so the written default applies.
 
-`route()` runs before every request. It returns the physical model that answered last (or the first
-available reasoning model) and the level for this request. The router state — `turnLevel`,
-`lastLevel`, `requests` — is stored on the session branch by Pi, so forks and `/tree` navigation see
-their own state.
+**The footer shows two levels.** It should not: the virtual model advertises no levels of its own, so
+pi prints only the level the router dispatched, after the arrow. If you see
+`effort • medium → <model> • medium`, an older version is loaded — update the package and restart.
 
-For a `user` request the classifier does two small jobs, and the code does the rest:
+**Picking a model in `/model` bounces back to Auto.** That is `followModelSwitch` working: the chosen
+model becomes the routing target and the session returns to the virtual model, so per-request levels
+keep running. Set `"followModelSwitch": false` to keep the model picker authoritative — the extension
+then goes quiet until you pick Auto again.
 
-1. **Difficulty.** The prompt is rated on a clean four-word scale (`minimal … high`). This is the
-   well-behaved part: ~100% within one level on the reference set.
-2. **Effort request.** Two one-word yes/no detectors ask, with a few worked examples, whether the
-   user explicitly asked to think harder or to think less. The examples are multilingual on
-   purpose and the question says "in any language", so synonyms and other languages generalize
-   without any phrase list in code.
-3. **The band.** `resolveEffortLevel()` is deterministic: a detected "think harder" lifts the level
-   to `high`, or `xhigh` when the task itself rates `high`. A detected "think less" lowers it to
-   `medium` (for `medium`/`high` tasks) or `low`. No request means the plain difficulty rating.
+**`defaultModel` was not written.** The extension only writes it when `defaultModel` is absent and
+`settings.json` parses. If you already have a `defaultModel`, it is left alone by design.
 
-So a trivial task plus "please think really hard" routes to `high`, while the same trivial task
-with no instruction routes to `low`. The model only classifies and detects; the combination is
-exact.
+**The first request of a session is slow.** The model is loaded once per process (~3 s on a warm
+disk, longer on the first download). The extension starts loading at session start and waits for the
+load before the classifier timeout begins, so the first prompt is not counted as a failure. Later
+classifications take ~0.6–0.9 s on CPU.
 
-A limitation, measured: the 1B detector is approximate. On the 32-row battery (16 "harder"
-phrasings across EN/RU/DE/FR/ES, 13 plain tasks with no instruction, 3 "less" phrasings) it
-reached the right band on 14/16 request rows, with no false positive on any plain task. The
-misses are soft paraphrases ("reason deeply", "don't rush"); strong phrasings ("think hard",
-«хорошо подумай», «не торопись», "Denk gut nach", …) are detected, including on trivial
-questions where the task itself gives no hint. If a missed "think harder" instruction bothers
-you, pick a physical model in `/model` (with `followModelSwitch: false`) for a fixed level on
-that session.
-
-Rules for continuations:
-
-- after `read`, `ls`, `grep`, `find`, `glob`, `web_search`, `web_fetch` → one step down, not below `minLevel`
-  (unbounded by default, so a long read-only streak can reach `off` — thinking off for that request)
-- after `edit`, `write`, `bash`, `patch` → hold
-- after a failed tool (`isError`) → hold
-- unknown tool set → hold
-
-`route()` never throws. A classifier timeout, a broken config, or a missing model file falls back to
-the level you selected on the virtual model.
-
-## Development
-
-```bash
-npm install
-npm test          # router, turn, classifier, embedded backend
-npm run typecheck
-pi -e . --model auto/effort
-```
-
-```
-src/
-├── index.ts        # virtual model auto/effort, commands, status
-├── decide.ts       # per-request decision, never throws
-├── router.ts       # level order, clamp, snap, downshift rules (no regex)
-├── classifier.ts   # prompt, answer parsing, timeout, HTTP backend
-├── embedded.ts     # node-llama-cpp backend, model download, chat templates
-└── config.ts       # config file loading and validation
-test/
-├── router.test.ts
-├── turn.test.ts
-├── classifier.test.ts
-└── embedded.test.ts
-```
+**The classifier is wrong about my prompt.** Run `/thinking-auto-level probe` to see the raw answer
+and latency, and `/thinking-auto-level` to see the last decision and its source. Clamp the range with
+`minLevel` / `maxLevel`, or pick a real model in `/model` with `followModelSwitch: false` for a fixed
+level on that session.
 
 ## License
 
