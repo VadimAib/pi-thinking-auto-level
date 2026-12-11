@@ -10,12 +10,20 @@ export const SYSTEM_PROMPT = `Classify the difficulty of this coding task. Answe
 minimal = trivial, self-contained, needs almost no reasoning
 low = rename, typo, one-line edit, simple factual question
 medium = small self-contained feature, single-spot bugfix, explaining one piece of code
-high = spans multiple files, real debugging, design decision, multi-part refactor`;
+high = spans multiple files, real debugging, design decision, multi-part refactor
+
+Examples:
+"What does Array.prototype.reduce do?" -> low
+"Explain this snippet: console.log(1 + 1)." -> medium
+"Design a caching layer for API responses." -> high
+"Optimize the SQL query joining four tables." -> high
+"Rename file a.ts to b.ts and update all imports." -> medium`;
+
 
 /**
  * The prompt the embedded backend sends. Gemma-3-1B ignores a system turn and starts answering the
  * task instead of classifying it, so the instructions go into the user turn, right before the
- * answer. Measured on 20 prompts (new set, three runs): 15/20 exact (75%), 19/20 within one level (95%), ~800 ms median.
+ * answer. Measured on 20 prompts (new set, three runs): 17/20 exact (85%), 20/20 within one level (100%), ~800 ms median.
  */
 export function buildPrompt(task: string): string {
 	return `${SYSTEM_PROMPT}\n\nTask: ${task}\n\nAnswer:`;

@@ -28,12 +28,6 @@ export const DEFAULT_MODELS: Record<string, ModelSpec> = {
 		family: "gemma3",
 		sizeMb: 769,
 	},
-	"qwen3-0.6b": {
-		repo: "unsloth/Qwen3-0.6B-GGUF",
-		file: "Qwen3-0.6B-Q4_K_M.gguf",
-		family: "qwen3",
-		sizeMb: 378,
-	},
 };
 
 export interface ChatTemplate {

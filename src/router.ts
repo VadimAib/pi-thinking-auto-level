@@ -108,17 +108,28 @@ export function snapToSupported(level: Level, supported: readonly Level[]): Leve
 export interface ToolOutcome {
 	toolName: string;
 	isError: boolean;
+	/** Approximate size of the tool output in bytes (text content). */
+	outputBytes?: number;
+	/** Whether the output contains a stack trace. */
+	hasStackTrace?: boolean;
 }
 
 export type ContinuationKind = "read-only" | "mutating" | "failed" | "unknown";
+
+/** Threshold below which a read-only tool result still counts as "gathering context". */
+export const LARGE_OUTPUT_THRESHOLD = 32 * 1024;
 
 /** Classify the tool results that arrived since the last assistant request. */
 export function continuationKind(results: readonly ToolOutcome[]): ContinuationKind {
 	if (results.length === 0) return "unknown";
 	if (results.some((result) => result.isError)) return "failed";
+	if (results.some((result) => result.hasStackTrace)) return "failed";
 	if (results.some((result) => MUTATING_TOOLS.has(result.toolName))) return "mutating";
-	if (results.every((result) => READ_ONLY_TOOLS.has(result.toolName))) return "read-only";
-	return "unknown";
+	const allReadOnly = results.every((result) => READ_ONLY_TOOLS.has(result.toolName));
+	if (!allReadOnly) return "unknown";
+	const totalBytes = results.reduce((sum, r) => sum + (r.outputBytes ?? 0), 0);
+	if (totalBytes >= LARGE_OUTPUT_THRESHOLD) return "unknown";
+	return "read-only";
 }
 
 /**
@@ -141,9 +152,29 @@ export function continuationLevel(
 	return stepLevel(current, -1, min, max);
 }
 
+/** Approximate byte size of a tool result's text content. */
+function estimateOutputBytes(content: unknown): number {
+	if (typeof content === "string") return content.length;
+	if (!Array.isArray(content)) return 0;
+	let total = 0;
+	for (const block of content) {
+		if (typeof block === "string") total += block.length;
+		else if (block && typeof block === "object" && "text" in block) {
+			const text = (block as { text?: unknown }).text;
+			if (typeof text === "string") total += text.length;
+		}
+	}
+	return total;
+}
+
+/** Whether the text contains a stack trace. */
+function hasStackTraceText(text: string): boolean {
+	return /\bat\s+\S+:\d+:\d+/m.test(text) || /stack trace/i.test(text) || /Traceback \(most recent/i.test(text);
+}
+
 /** Tool results that arrived after the last user message. */
 export function toolResultsSinceLastUser(
-	messages: readonly { role: string; toolName?: string; isError?: boolean }[],
+	messages: readonly { role: string; toolName?: string; isError?: boolean; content?: unknown }[],
 ): ToolOutcome[] {
 	let start = 0;
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -156,7 +187,20 @@ export function toolResultsSinceLastUser(
 	for (let i = start; i < messages.length; i++) {
 		const message = messages[i];
 		if (message?.role !== "toolResult" || typeof message.toolName !== "string") continue;
-		results.push({ toolName: message.toolName, isError: message.isError === true });
+		const bytes = estimateOutputBytes(message.content);
+		let text = "";
+		if (typeof message.content === "string") text = message.content;
+		else if (Array.isArray(message.content)) {
+			text = message.content
+				.map((b) => (typeof b === "string" ? b : (b && typeof b === "object" && "text" in b ? String((b as { text?: unknown }).text ?? "") : "")))
+				.join("\n");
+		}
+		results.push({
+			toolName: message.toolName,
+			isError: message.isError === true,
+			outputBytes: bytes,
+			hasStackTrace: hasStackTraceText(text),
+		});
 	}
 	return results;
 }
