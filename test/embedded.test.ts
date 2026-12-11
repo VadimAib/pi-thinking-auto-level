@@ -99,6 +99,25 @@ describe("EmbeddedBackend", () => {
 		const backend = new EmbeddedBackend({ modelsDir, spec });
 		expect(backend.name).toBe("embedded gemma-3-1b-it-Q4_K_M");
 	});
+
+	it("warm loads a model that is already on disk", async () => {
+		const { llama, sessions, calls } = stubLlama();
+		const backend = new EmbeddedBackend({ modelsDir, spec, loadLlama: async () => llama, sessions });
+		await backend.warm();
+		expect(calls.loadModel).toBe(1);
+		// The next classification reuses the warm session.
+		await backend.complete("first");
+		expect(calls.loadModel).toBe(1);
+	});
+
+	it("warm does not start a download", async () => {
+		const empty = await mkdtemp(join(tmpdir(), "pi-thinking-auto-level-empty-"));
+		const { llama, sessions, calls } = stubLlama();
+		const backend = new EmbeddedBackend({ modelsDir: empty, spec, loadLlama: async () => llama, sessions });
+		await expect(backend.warm()).resolves.toBeUndefined();
+		expect(calls.loadModel).toBe(0);
+		await rm(empty, { recursive: true, force: true });
+	});
 });
 
 describe("llamaLogger", () => {

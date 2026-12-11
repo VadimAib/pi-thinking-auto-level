@@ -221,7 +221,11 @@ export default function (pi: ExtensionAPI) {
 						// entirely and dispatch `off` at no classification cost.
 						thinkingSupported: model.reasoning,
 						classify: async (prompt, signal) => {
-							const result = await classify(backend(), prompt, {
+							const b = backend();
+							// A cold model load is not a classifier hang: wait for it before starting the
+							// timeout, or the first prompt of a process would always fall back.
+							await b.warm?.().catch(() => undefined);
+							const result = await classify(b, prompt, {
 								timeoutMs: runtime.config.classifier.timeoutMs,
 								...(signal ? { signal } : {}),
 							});
@@ -296,6 +300,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		const active = ctx.model?.provider === PROVIDER && ctx.model?.id === MODEL_ID;
 		const activation = ensureDefaultModel(runtime.config.autoActivate);
+		// Load the classifier while the user types. A cold load takes seconds and would otherwise
+		// exceed `timeoutMs` on the first prompt, silently falling back to `fallbackLevel`.
+		if (active) void backend().warm?.().catch(() => undefined);
 		if (activation === "written") {
 			ctx.ui.notify(
 				`pi-thinking-auto-level: default model set to ${PROVIDER}/${MODEL_ID}. ` +

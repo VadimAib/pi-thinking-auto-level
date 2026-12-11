@@ -259,13 +259,14 @@ So a trivial task plus "please think really hard" routes to `high`, while the sa
 with no instruction routes to `low`. The model only classifies and detects; the combination is
 exact.
 
-A limitation, measured: the 1B detector is approximate. On the 30-row battery (14 "harder"
+A limitation, measured: the 1B detector is approximate. On the 32-row battery (16 "harder"
 phrasings across EN/RU/DE/FR/ES, 13 plain tasks with no instruction, 3 "less" phrasings) it
-reached the right band on 12/14 request rows, with no false positive on any plain task. The
+reached the right band on 14/16 request rows, with no false positive on any plain task. The
 misses are soft paraphrases ("reason deeply", "don't rush"); strong phrasings ("think hard",
-«хорошо подумай», «не торопись», "Denk gut nach", …) are detected. If a missed "think harder"
-instruction bothers you, pick a physical model in `/model` (with `followModelSwitch: false`) for a
-fixed level on that session.
+«хорошо подумай», «не торопись», "Denk gut nach", …) are detected, including on trivial
+questions where the task itself gives no hint. If a missed "think harder" instruction bothers
+you, pick a physical model in `/model` (with `followModelSwitch: false`) for a fixed level on
+that session.
 
 Rules for continuations:
 

@@ -3,7 +3,7 @@
  * The model is downloaded on first use into the agent directory.
  */
 
-import { createWriteStream } from "node:fs";
+import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -182,8 +182,13 @@ export class EmbeddedBackend implements Backend {
 		this.name = `embedded ${options.spec.file.replace(/\.gguf$/i, "")}`;
 	}
 
-	/** Download and load the model without classifying anything. */
+	/**
+	 * Load the model without classifying anything. Returns immediately when the file is not on disk
+	 * yet: a download is not a warm-up, and blocking the first request on it would be worse than
+	 * letting that request fall back while the download continues in the background.
+	 */
 	async warm(): Promise<void> {
+		if (!existsSync(modelPath(this.options.modelsDir, this.options.spec))) return;
 		await this.load();
 	}
 

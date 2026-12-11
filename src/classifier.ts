@@ -31,8 +31,10 @@ export const HARDER_PROMPT = (task: string): string => `Does the user's own mess
 
 Examples:
 "Think really hard before you answer. Fix the typo in the title." → yes
+"Think hard before answering: what is 2+2?" → yes
 "Хорошо подумай над решением. Переименуй переменную a в b." → yes
 "Fix the typo in the title." → no
+"What is 2+2?" → no
 "Refactor the auth module to support multiple providers and fix the token refresh race condition." → no
 "Just answer quickly, no need to think it over. Refactor the auth module." → no
 
@@ -64,6 +66,8 @@ export interface Backend {
 	completeRaw(text: string, signal?: AbortSignal): Promise<string>;
 	/** Release resources. */
 	dispose?(): Promise<void>;
+	/** Load the model ahead of the first request. Optional; `complete` loads on demand. */
+	warm?(): Promise<void>;
 }
 
 export interface ClassifyOptions {

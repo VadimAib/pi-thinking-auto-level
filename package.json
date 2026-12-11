@@ -1,6 +1,6 @@
 {
   "name": "pi-thinking-auto-level",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Per-request thinking-level routing for Pi, powered by a local model.",
   "type": "module",
   "license": "MIT",
